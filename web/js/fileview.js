@@ -1,15 +1,28 @@
 // One changed file: sticky header, lazily loaded body, unified or split
 // table, and the bars that expand collapsed unchanged lines.
 import { h } from './dom.js';
-import { initialGaps, expandGap, segments, splitPairs, changePairs, STEP } from './collapse.js';
+import { initialGaps, expandGap, segments, splitPairs, changePairs, changeBlocks, gapContaining, STEP, MIN_GAP } from './collapse.js';
+import { withKey } from './help.js';
 import { markPair } from './intraline.js';
 
 const STATUS_NAMES = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied' };
 
-// createFileView returns {el, load, render} for one entry of /api/diff's
-// file list. `fetchRows()` resolves to the /api/diff/file response and
-// `getView()` returns "unified" or "split".
-export function createFileView(info, { fetchRows, getView }) {
+// Lines shown either side of a line that had to be dug out of a collapsed run.
+const REVEAL = 20;
+
+// createFileView builds the view of one entry of /api/diff's file list.
+//   fetchRows()        resolves to the /api/diff/file response
+//   getView()          "unified" or "split"
+//   viewed             the file starts marked viewed (and so collapsed)
+//   changedSinceViewed it was marked viewed, but its diff has changed since:
+//                      shown open and flagged, whatever it was before
+//   onViewed(checked)  the reader ticked or unticked "Viewed"
+//   onStale()          the rows fetched are not the diff the list described
+//   restore            getState() of the view this one replaces after a
+//                      reload: collapsed always carries over, expansions
+//                      only if the file's diff (sig) is unchanged
+// The returned object is the file's API for navigation; see the bottom.
+export function createFileView(info, { fetchRows, getView, viewed = false, changedSinceViewed = false, onViewed = () => {}, onStale = () => {}, restore = null }) {
   const state = {
     data: null, // /api/diff/file response once loaded
     types: [], // row types, the input to the collapse helpers
@@ -20,22 +33,37 @@ export function createFileView(info, { fetchRows, getView }) {
     lastOld: -1, // index of the row holding the last old / new line
     lastNew: -1,
     mixedEol: false, // some lines end in CRLF and some do not
+    stale: false, // the rows are of another diff than the list's entry (sig)
     loading: null,
   };
 
-  const wholeBtn = h('button', { type: 'button', class: 'whole', hidden: true, 'aria-pressed': 'false' }, 'Whole file');
-  const toggleBtn = h('button', { type: 'button', class: 'toggle', title: 'Collapse or expand this file', 'aria-label': `Collapse or expand ${info.path}`, 'aria-expanded': 'true' });
-  const pathEl = h('span', { class: 'path', title: info.path },
-    info.oldPath ? [h('span', { class: 'old' }, info.oldPath), h('span', { class: 'arrow' }, '→'), info.path] : info.path);
+  const wholeBtn = h('button', { type: 'button', class: 'whole', hidden: true, 'aria-pressed': 'false', title: withKey('Show every line of this file, or only the changes', 'expand') },
+    // In a narrow header only the icon is left (style.css, container queries).
+    h('span', { class: 'icon', 'aria-hidden': 'true' }, '↕'), h('span', { class: 'label' }, 'Whole file'));
+  const toggleBtn = h('button', { type: 'button', class: 'toggle', title: withKey('Collapse or expand this file', 'collapse'), 'aria-label': `Collapse or expand ${info.path}`, 'aria-expanded': 'true' });
+  const viewedBox = h('input', { type: 'checkbox' });
+  const viewedLabel = h('label', { class: 'check viewed-toggle', title: withKey('Mark this file as viewed', 'viewed') }, viewedBox, ' Viewed');
+  // Directory and file name are separate boxes so that, when space runs
+  // out, the directory is what gets cut and the name stays readable.
+  const slash = info.path.lastIndexOf('/') + 1;
+  const pathEl = h('span', { class: 'path', title: info.oldPath ? `${info.oldPath} → ${info.path}` : info.path },
+    info.oldPath ? [h('span', { class: 'old' }, info.oldPath), h('span', { class: 'arrow' }, '→')] : null,
+    // <bdi>: the box is right-to-left so that it is cut at its left end,
+    // the text inside stays left-to-right.
+    slash ? h('span', { class: 'dir' }, h('bdi', {}, info.path.slice(0, slash))) : null,
+    h('span', { class: 'name' }, info.path.slice(slash)));
+  const changedTag = h('span', { class: 'tag warn changed-tag', hidden: !changedSinceViewed, title: 'You marked this file viewed, and its diff has changed since' }, 'changed since viewed');
   const langEl = h('span', { class: 'lang' });
   const header = h('div', { class: 'file-header' },
     toggleBtn,
     h('span', { class: 'badge ' + info.status, title: STATUS_NAMES[info.status] || info.status }, info.status),
     pathEl,
     statsEl(info),
+    changedTag,
     langEl,
     h('span', { class: 'spacer' }),
-    wholeBtn);
+    // Per-file actions; later phases add theirs (comments) here.
+    h('span', { class: 'actions' }, wholeBtn, viewedLabel));
   const body = h('div', { class: 'file-body' });
   const el = h('section', { class: 'file', dataset: { path: info.path, status: info.status } }, header, body);
 
@@ -48,19 +76,39 @@ export function createFileView(info, { fetchRows, getView }) {
     body.replaceChildren(h('div', { class: 'placeholder', style: `min-height:${lines * 20}px` }, text));
   }
 
-  function toggleCollapsed() {
-    const collapsed = el.classList.toggle('collapsed');
+  const scroller = () => el.closest('#main');
+  const isCollapsed = () => el.classList.contains('collapsed');
+
+  function setCollapsed(collapsed) {
+    if (collapsed === isCollapsed()) return;
+    el.classList.toggle('collapsed', collapsed);
     toggleBtn.setAttribute('aria-expanded', String(!collapsed));
     // Collapsing a file whose header was stuck would otherwise leave the
     // reader somewhere in the middle of the next file.
-    const scroller = el.closest('#main');
-    if (collapsed && scroller && el.getBoundingClientRect().top < scroller.getBoundingClientRect().top) {
+    const s = scroller();
+    if (collapsed && s && el.getBoundingClientRect().top < s.getBoundingClientRect().top) {
       el.scrollIntoView({ block: 'start' });
     }
   }
-  toggleBtn.addEventListener('click', toggleCollapsed);
+  toggleBtn.addEventListener('click', () => setCollapsed(!isCollapsed()));
 
-  wholeBtn.addEventListener('click', () => {
+  function setViewed(on) {
+    viewedBox.checked = on;
+    el.classList.toggle('viewed', on);
+    if (on) changedTag.hidden = true; // seen again
+  }
+  viewedBox.addEventListener('change', () => {
+    setViewed(viewedBox.checked);
+    onViewed(viewedBox.checked);
+  });
+
+  function showWhole() {
+    wholeBtn.setAttribute('aria-pressed', String(state.whole));
+    wholeBtn.querySelector('.label').textContent = state.whole ? 'Changes only' : 'Whole file';
+  }
+
+  function toggleWhole() {
+    if (!state.data || wholeBtn.hidden) return;
     state.whole = !state.whole;
     if (state.whole) {
       state.savedGaps = state.gaps;
@@ -68,39 +116,161 @@ export function createFileView(info, { fetchRows, getView }) {
     } else {
       state.gaps = state.savedGaps;
     }
-    wholeBtn.setAttribute('aria-pressed', String(state.whole));
-    wholeBtn.textContent = state.whole ? 'Changes only' : 'Whole file';
+    showWhole();
     keepPosition(render);
-  });
+  }
+  wholeBtn.addEventListener('click', toggleWhole);
+
+  // headerLine is the viewport y just below this file's header, wherever
+  // the header currently is (stuck to the top of the pane, or not yet).
+  function headerLine() {
+    const s = scroller();
+    const top = s ? s.getBoundingClientRect().top : 0;
+    return Math.max(top, el.getBoundingClientRect().top) + header.offsetHeight;
+  }
+
+  // anchor describes the first code row showing below the header:
+  // {row, side, line, offset}, offset being how far below the header line
+  // its top is (negative when partly covered). Null when no rows show.
+  function anchor() {
+    const tbody = body.querySelector('tbody');
+    if (!tbody || isCollapsed()) return null;
+    const limit = headerLine();
+    const trs = tbody.children;
+    let lo = 0;
+    let hi = trs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      // A row counts as showing only with a whole pixel below the header:
+      // placing a row leaves it a fraction of a pixel off, and that must
+      // not make its neighbour the anchor next time.
+      if (trs[mid].getBoundingClientRect().bottom <= limit + 1) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < trs.length; i++) {
+      const cell = trs[i].querySelector('td.code.new[data-row]') || trs[i].querySelector('td.code[data-row]');
+      if (!cell) continue; // a gap bar
+      const row = Number(cell.dataset.row);
+      const r = state.data.rows[row];
+      return {
+        row,
+        side: r.newNo ? 'new' : 'old',
+        line: r.newNo || r.oldNo,
+        offset: trs[i].getBoundingClientRect().top - limit,
+        // How far into the row the header line is, as a share of the row's
+        // height: what to keep when a re-render changes that height.
+        // (null when the row starts below the line, e.g. after a gap bar).
+        into: trs[i].getBoundingClientRect().top < limit
+          ? (limit - trs[i].getBoundingClientRect().top) / Math.max(1, trs[i].getBoundingClientRect().height)
+          : null,
+      };
+    }
+    return null;
+  }
+
+  // nearestCell returns the rendered code cell of `row`, or of the closest
+  // row that is not hidden in a gap.
+  function nearestCell(row) {
+    const exact = state.cells.get(`${row}:new`) || state.cells.get(`${row}:old`);
+    if (exact) return exact;
+    let best = null;
+    for (const cell of state.cells.values()) {
+      const dist = Math.abs(Number(cell.dataset.row) - row);
+      if (!best || dist < best.dist) best = { cell, dist };
+    }
+    return best && best.cell;
+  }
+
+  // placeRow scrolls so that `row` (or its nearest shown neighbour) sits
+  // `offset` px below the stuck header. False if there is nothing to place.
+  // With `into` (see anchor) the row keeps the same share of itself above
+  // the header line instead: a wrapped line that was half read stays half
+  // read when unwrapping makes it a fraction as tall, rather than leaving
+  // the screen.
+  function placeRow(row, offset, into = null) {
+    const s = scroller();
+    const cell = nearestCell(row);
+    if (!s || !cell) return false;
+    if (into !== null) offset = -into * cell.closest('tr').getBoundingClientRect().height;
+    s.scrollTop += cell.getBoundingClientRect().top - (s.getBoundingClientRect().top + header.offsetHeight + offset);
+    return true;
+  }
 
   // keepPosition runs a re-render while holding the line the reader is
   // looking at still: rows appearing or vanishing above it would otherwise
   // leave them somewhere else entirely (or in another file).
   function keepPosition(rerender) {
-    const scroller = el.closest('#main');
-    if (!scroller) return rerender();
-    const view = scroller.getBoundingClientRect();
+    const s = scroller();
+    if (!s) return rerender();
+    const view = s.getBoundingClientRect();
     const box = el.getBoundingClientRect();
     if (box.bottom <= view.top || box.top >= view.bottom) return rerender();
-
-    // Anchor: the first code row below the sticky header.
-    const limit = Math.max(view.top, box.top) + header.offsetHeight;
-    let anchor = null;
-    for (const cell of state.cells.values()) {
-      const top = cell.getBoundingClientRect().top;
-      if (top >= limit && (!anchor || top < anchor.top)) anchor = { row: Number(cell.dataset.row), top };
-    }
+    const at = anchor();
+    // Not stuck yet: the header itself is the thing to hold still.
+    const stuck = box.top <= view.top;
+    const headerTop = box.top;
     rerender();
-    let target = null;
-    if (anchor) {
-      // The anchor row may now be hidden in a gap; use the nearest shown row.
-      for (const cell of state.cells.values()) {
-        const dist = Math.abs(Number(cell.dataset.row) - anchor.row);
-        if (!target || dist < target.dist) target = { cell, dist };
-      }
-    }
-    if (target) scroller.scrollTop += target.cell.getBoundingClientRect().top - anchor.top;
+    if (at && stuck) placeRow(at.row, at.offset, at.into);
+    else if (!stuck) s.scrollTop += el.getBoundingClientRect().top - headerTop;
     else el.scrollIntoView({ block: 'start' });
+  }
+
+  // rowFor maps (side, line) to a row index: the row with that line number,
+  // or the last one before it if the file is shorter now. -1 if no rows.
+  function rowFor(side, line) {
+    const key = side === 'old' ? 'oldNo' : 'newNo';
+    let best = -1;
+    const rows = state.data ? state.data.rows : [];
+    for (let i = 0; i < rows.length; i++) {
+      const no = rows[i][key];
+      if (!no) continue;
+      if (no > line) break;
+      best = i;
+    }
+    return best >= 0 ? best : rows.length ? 0 : -1;
+  }
+
+  // reveal makes sure `row` is rendered, opening a window in the collapsed
+  // run that hides it. Returns true if the table was rebuilt.
+  function reveal(row) {
+    const gap = gapContaining(state.gaps, row);
+    if (!gap) return false;
+    const pieces = [
+      { start: gap.start, end: row - REVEAL },
+      { start: row + REVEAL + 1, end: gap.end },
+    ].filter((g) => g.end - g.start >= MIN_GAP);
+    state.gaps.splice(state.gaps.indexOf(gap), 1, ...pieces);
+    render();
+    return true;
+  }
+
+  // scrollToLine brings a line under the header, loading nothing: call
+  // load() first. With no such line (binary, empty) it shows the file top.
+  function scrollToLine(side, line, offset = 0) {
+    const row = line ? rowFor(side, line) : -1;
+    if (row < 0) {
+      el.scrollIntoView({ block: 'start' });
+      return;
+    }
+    setCollapsed(false);
+    reveal(row);
+    if (!placeRow(row, offset)) el.scrollIntoView({ block: 'start' });
+  }
+
+  // hunks returns every change block, top to bottom, as {top, rows}: its
+  // first <tr> and all of its <tr>s.
+  function hunks() {
+    if (isCollapsed()) return [];
+    const out = [];
+    for (const block of changeBlocks(state.types)) {
+      const rows = new Set();
+      for (let i = block.start; i < block.end; i++) {
+        const cell = state.cells.get(`${i}:old`) || state.cells.get(`${i}:new`);
+        if (cell) rows.add(cell.closest('tr'));
+      }
+      if (rows.size) out.push({ top: rows.values().next().value, rows: [...rows] });
+    }
+    return out;
   }
 
   body.addEventListener('click', (ev) => {
@@ -117,6 +287,22 @@ export function createFileView(info, { fetchRows, getView }) {
           state.gaps = initialGaps(state.types);
           scanLineEndings(data);
           wholeBtn.hidden = state.gaps.length === 0;
+          // Rows are fetched by commit id, so they should be exactly what
+          // the list described. If they are not, nothing remembered about
+          // this file — expansions, the viewed mark — is about these rows.
+          state.stale = Boolean(info.sig && data.sig && data.sig !== info.sig);
+          if (state.stale) {
+            setViewed(false);
+            setCollapsed(false);
+            onStale();
+          } else if (restore && restore.loaded && restore.sig === info.sig) {
+            // Same diff as before the reload: same rows, so the reader's
+            // expansions still fit.
+            state.gaps = restore.gaps;
+            state.savedGaps = restore.savedGaps;
+            state.whole = restore.whole;
+            showWhole();
+          }
           // No label when only a note is shown (binary, mode-only, rename, empty).
           langEl.textContent = data.rows.length > 0 ? data.lang || '' : '';
           // chroma.css scopes a few per-language colour fixes on this.
@@ -141,6 +327,7 @@ export function createFileView(info, { fetchRows, getView }) {
     const data = state.data;
     if (!data) return;
     const notes = [];
+    if (state.stale) notes.push('This file changed after the file list was loaded; counts above may not match. Reload to bring everything up to date.');
     if (data.oldMode && data.newMode && data.oldMode !== data.newMode) {
       notes.push(`Mode changed: ${data.oldMode} → ${data.newMode}`);
     }
@@ -289,7 +476,39 @@ export function createFileView(info, { fetchRows, getView }) {
     else tr.replaceWith(...restRow, ...revealed);
   }
 
-  return { el, info, load, render };
+  setViewed(viewed);
+  // A file that changed since it was viewed has something new to show, so
+  // it opens even if it was collapsed before the reload.
+  if (!changedSinceViewed && (restore ? restore.collapsed : viewed)) setCollapsed(true);
+
+  return {
+    el,
+    info,
+    header,
+    load, // fetch and draw the rows (once); resolves when drawn
+    render, // redraw, e.g. after the layout changed
+    isCollapsed,
+    setCollapsed,
+    setViewed, // tick/untick without calling onViewed
+    isViewed: () => viewedBox.checked,
+    // sig of the diff the reader is actually shown: the loaded rows' own,
+    // else the list's. Viewed marks are stored against it.
+    sig: () => (state.data && state.data.sig) || info.sig,
+    toggleWhole,
+    anchor,
+    placeRow,
+    scrollToLine,
+    hunks,
+    // getState is what a replacement view needs as `restore`.
+    getState: () => ({
+      sig: info.sig,
+      loaded: Boolean(state.data),
+      collapsed: isCollapsed(),
+      whole: state.whole,
+      gaps: state.gaps,
+      savedGaps: state.savedGaps,
+    }),
+  };
 }
 
 function statsEl(info) {

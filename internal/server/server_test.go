@@ -15,9 +15,9 @@ import (
 	"diffview/internal/jjtest"
 )
 
-// newServer serves the jjtest repo with the working copy snapshotted and
+// testHandler serves the jjtest repo with the working copy snapshotted and
 // "@-" (the change described "second") as the command-line selection.
-func newServer(t *testing.T) http.Handler {
+func testHandler(t *testing.T) http.Handler {
 	t.Helper()
 	dir := jjtest.NewRepo(t)
 	jjtest.Write(t, filepath.Join(dir, "latin1.txt"), "caf\xe9\n")
@@ -33,7 +33,7 @@ func newServer(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(repo, from, to)
+	return New(repo, Options{From: from, To: to})
 }
 
 func do(t *testing.T, h http.Handler, method, target string) *httptest.ResponseRecorder {
@@ -65,7 +65,7 @@ type errBody struct {
 }
 
 func TestHostCheck(t *testing.T) {
-	h := New(nil, "", "")
+	h := New(nil, Options{})
 	for host, want := range map[string]int{
 		"127.0.0.1:4000": http.StatusOK, "localhost:4000": http.StatusOK, "localhost": http.StatusOK,
 		"[::1]:4000": http.StatusOK, "evil.example:4000": http.StatusForbidden,
@@ -90,7 +90,7 @@ func TestHostCheck(t *testing.T) {
 }
 
 func TestStaticFiles(t *testing.T) {
-	h := New(nil, "", "")
+	h := New(nil, Options{})
 	for target, want := range map[string]string{
 		"/": "<!doctype html>", "/js/main.js": "import", "/style.css": "--", "/chroma.css": ".code .k{",
 	} {
@@ -113,7 +113,7 @@ func TestStaticFiles(t *testing.T) {
 }
 
 func TestLog(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var resp logResponse
 	get(t, h, "/api/log?revset="+url.QueryEscape("::@"), http.StatusOK, &resp)
 	if len(resp.Changes) != 4 || resp.Revset != "::@" || !resp.Changes[0].WorkingCopy || resp.Changes[1].Description != "second" {
@@ -136,7 +136,7 @@ func TestLog(t *testing.T) {
 }
 
 func TestDiffDefaultSelection(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var resp diffResponse
 	get(t, h, "/api/diff", http.StatusOK, &resp)
 	if resp.From != resp.To || len(resp.From) != 32 {
@@ -154,6 +154,10 @@ func TestDiffDefaultSelection(t *testing.T) {
 		t.Fatalf("files = %+v", resp.Files)
 	}
 	for i, f := range resp.Files {
+		if f.Sig == "" {
+			t.Errorf("file %d has no sig", i)
+		}
+		f.Sig = ""
 		if f != want[i] {
 			t.Errorf("file %d = %+v, want %+v", i, f, want[i])
 		}
@@ -164,7 +168,7 @@ func TestDiffDefaultSelection(t *testing.T) {
 }
 
 func TestDiffExplicitRange(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var resp diffResponse
 	get(t, h, "/api/diff?from=@--&to=@", http.StatusOK, &resp)
 	if len(resp.Changes) != 3 || resp.From != "@--" || resp.To != "@" {
@@ -187,7 +191,7 @@ func TestDiffExplicitRange(t *testing.T) {
 }
 
 func TestDiffFile(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var resp fileDiffResponse
 	get(t, h, "/api/diff/file?path=a.txt", http.StatusOK, &resp)
 	if resp.Path != "a.txt" || resp.Status != "M" || resp.Added != 1 || resp.Removed != 1 || resp.Binary {
@@ -229,7 +233,7 @@ func TestDiffFile(t *testing.T) {
 }
 
 func TestDiffFileRowsAreJSONArray(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	rec := do(t, h, "GET", "/api/diff/file?path=bin.dat")
 	if !strings.Contains(rec.Body.String(), `"rows":[]`) {
 		t.Errorf("rows not an empty array: %s", rec.Body)
@@ -237,7 +241,7 @@ func TestDiffFileRowsAreJSONArray(t *testing.T) {
 }
 
 func TestFile(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var resp fileResponse
 	get(t, h, "/api/file?rev=@-&path=c.go", http.StatusOK, &resp)
 	if resp.Lang != "Go" || resp.Binary || resp.NoEOL || len(resp.Lines) != 1 || !strings.Contains(resp.Lines[0], "package") {
@@ -258,7 +262,7 @@ func TestFile(t *testing.T) {
 }
 
 func TestTree(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var resp treeResponse
 	get(t, h, "/api/tree?rev=@-", http.StatusOK, &resp)
 	if got := strings.Join(resp.Files, ","); got != "a.txt,bin.dat,c.go,sp ace.txt,sub/b.txt" {
@@ -274,7 +278,7 @@ func TestRefreshSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(repo, "@", "@")
+	h := New(repo, Options{From: "@", To: "@"})
 	var before diffResponse
 	get(t, h, "/api/diff", http.StatusOK, &before)
 	if len(before.Files) != 0 {
@@ -295,18 +299,18 @@ func TestRefreshSnapshots(t *testing.T) {
 }
 
 func TestDiffEmptyOrReversedRange(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var e errBody
 	for _, q := range []string{"from=@&to=@--", "from=" + url.QueryEscape("none()")} {
 		get(t, h, "/api/diff?"+q, http.StatusBadRequest, &e)
-		if !strings.Contains(e.Error, "selection is empty") {
+		if !strings.Contains(e.Error, "one line of history") {
 			t.Errorf("%s: error = %q", q, e.Error)
 		}
 	}
 }
 
 func TestFileOnDirectory(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var e errBody
 	get(t, h, "/api/file?rev=@&path=sub", http.StatusNotFound, &e)
 	if !strings.Contains(e.Error, "No such path") {
@@ -316,7 +320,7 @@ func TestFileOnDirectory(t *testing.T) {
 
 // Non-UTF-8 text is text in both views, with U+FFFD for the stray bytes.
 func TestNonUTF8IsTextEverywhere(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var file fileResponse
 	get(t, h, "/api/file?rev=@&path=latin1.txt", http.StatusOK, &file)
 	if file.Binary || len(file.Lines) != 1 || file.Lines[0] != "caf\uFFFD" {
@@ -330,7 +334,7 @@ func TestNonUTF8IsTextEverywhere(t *testing.T) {
 }
 
 func TestCRLFFlags(t *testing.T) {
-	h := newServer(t)
+	h := testHandler(t)
 	var d fileDiffResponse
 	get(t, h, "/api/diff/file?from=@&path=crlf.txt", http.StatusOK, &d)
 	if len(d.Rows) != 2 || d.Rows[0] != (diff.Row{Type: "add", NewNo: 1, NewHTML: "one", NewCR: true}) {

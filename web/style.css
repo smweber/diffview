@@ -23,6 +23,8 @@
   --st-del: #cf222e;
   --st-mod: #9a6700;
   --st-ren: #0969da;
+  --sel-bg: #ddf4ff;
+  --graph: #8c959f;
 
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
@@ -55,17 +57,21 @@
     --st-del: #f85149;
     --st-mod: #d29922;
     --st-ren: #58a6ff;
+    --sel-bg: #1c2d4a;
+    --graph: #6e7681;
   }
 }
 
 * { box-sizing: border-box; }
+/* Several hidden-able elements set their own display. */
+[hidden] { display: none !important; }
 
 html, body { height: 100%; }
 
 body {
   margin: 0;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   background: var(--bg);
   color: var(--fg);
   font: 13px/1.4 var(--sans);
@@ -138,22 +144,31 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 
 #layout {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto auto minmax(0, 1fr);
   min-height: 0;
 }
-/* Explicit columns: the sidebar is hidden until phase 2 and must not let
-   the main pane slide into its track. */
-#sidebar { grid-column: 1; border-right: 1px solid var(--border); overflow: auto; }
-#main { grid-column: 2; overflow: auto; min-width: 0; padding: 0 12px 40vh; }
-#files { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
+/* Explicit columns: a hidden sidebar must not let the main pane slide into
+   its track. */
+#sidebar { grid-column: 1; }
+#sidebar-resizer { grid-column: 2; }
+#main { grid-column: 3; overflow: auto; min-width: 0; padding: 0 12px 40vh; position: relative; }
+#files, #codeview { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
+body.loading #files { opacity: .6; transition: opacity .15s .2s; }
 
 .message { padding: 32px; text-align: center; color: var(--fg-muted); }
 .message.error { color: var(--st-del); white-space: pre-wrap; font-family: var(--mono); text-align: left; }
 
 /* ---- one file ---- */
 
-.file { border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+/* `section.file`, not `.file`: the name is too plain to trust that nothing
+   else on the page will ever carry it. */
+section.file { border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+/* The current file: the one j/k, v, x and e act on. */
+section.file.current > .file-header { box-shadow: inset 3px 0 0 var(--accent); }
 .file-header {
+  /* A container: what the header sheds as it narrows depends on its own
+     width — the sidebar takes a varying share of the window. */
+  container: fh / inline-size;
   position: sticky;
   top: 0;
   z-index: 2;
@@ -177,22 +192,78 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 }
 .file-header .toggle::before { content: "▼"; }
 .file.collapsed .file-header .toggle::before { content: "▶"; }
+/* How the path and the rest of the header give way as it narrows is set
+   out with the container queries below. */
 .file-header .path {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden; /* whatever its parts' minimum widths add up to */
   font-family: var(--mono);
   font-size: 12px;
   font-weight: 600;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.file-header .path .old { color: var(--fg-muted); font-weight: 400; }
+.file-header .path > * { overflow: hidden; text-overflow: ellipsis; }
+/* The directory is cut at its left end ("…rver/main.go"): the box runs
+   right-to-left, the <bdi> inside keeps the text left-to-right. */
+.file-header .path .dir { flex: 0 100000 auto; min-width: 0; direction: rtl; }
+/* The name does not shrink at all while the directory is there to shrink
+   instead: flex hands every shrinkable item a share of the squeeze, and a
+   share of a tenth of a pixel is enough to put an ellipsis on the name. It
+   may shrink only once the directory is gone (the 370px query below). The
+   old path of a rename yields after the directory (a 100000th of its
+   share, which rounds to nothing) and is dropped outright at 500px. */
+.file-header .path .name { flex: 0 0 auto; min-width: 0; }
+.file-header .path .old { flex: 0 1 auto; min-width: 0; color: var(--fg-muted); font-weight: 400; }
+.file-header .path .arrow { flex: none; }
 /* The monospace arrow glyph is tiny; draw it in the UI font. */
 .file-header .path .arrow { font: 400 14px/1 var(--sans); color: var(--fg-muted); padding: 0 6px; }
 .file-header .stats { flex: none; font-family: var(--mono); font-size: 12px; white-space: nowrap; }
-.file-header .lang { flex: none; color: var(--fg-muted); font-size: 12px; }
+.file-header .lang { flex: 0 10000 auto; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--fg-muted); font-size: 12px; }
+.file-header .changed-tag { white-space: nowrap; }
+/* P4: nothing to expand in a file that is folded away. */
+section.file.collapsed .file-header .whole { display: none; }
 .file-header .spacer { flex: 1 1 auto; }
 .file-header .whole { flex: none; font-size: 12px; padding: 0 8px; }
+.file-header .whole .icon { display: none; }
+.file-header .stats, .file-header .badge, .file-header .toggle { flex: none; }
+
+.file-header .actions { flex: none; display: flex; align-items: center; gap: 10px; }
+.file-header .viewed-toggle { font-size: 12px; color: var(--fg-muted); }
+.file.viewed .file-header .viewed-toggle { color: var(--fg); }
+.file.viewed.collapsed .file-header .path { color: var(--fg-muted); font-weight: 400; }
+.file-header .back { flex: none; font-size: 12px; padding: 0 8px; }
+
+/* What a narrowing header gives up, in order: the language label; the
+   directory, from its left end (by shrinking, above); a rename's old path;
+   the word "Viewed"; the words on the whole-file button together with
+   what is left of the directory; the counts — and the file name only from
+   370px down, after all of that. Widths are the header's own.
+   EVERY base rule for a property set in these queries must stand above
+   them: a later rule of equal specificity would win over the query. */
+@container fh (max-width: 640px) {
+  .file-header .lang { display: none; }
+  .file-header .changed-tag { display: none; }
+}
+@container fh (max-width: 500px) {
+  .file-header .path .old, .file-header .path .arrow { display: none; }
+}
+@container fh (max-width: 430px) {
+  .file-header .viewed-toggle { font-size: 0; gap: 0; } /* the box alone */
+  .file-header .actions { gap: 6px; }
+}
+@container fh (max-width: 370px) {
+  .file-header .whole { padding: 0 6px; }
+  .file-header .whole .label { display: none; }
+  .file-header .whole .icon { display: inline; }
+  /* Nothing else is left to give: now the name may be cut. */
+  .file-header .path .dir { display: none; }
+  .file-header .path .name { flex-shrink: 1; min-width: 3ch; }
+}
+@container fh (max-width: 300px) {
+  .file-header .stats { display: none; }
+}
 .file-header .whole[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 
 .badge {
@@ -331,3 +402,370 @@ tr.gap:last-child td { border-bottom: 0; }
 .gap-bar button:hover { background: var(--gap-hover); }
 .gap-bar .all { flex: 1 1 auto; text-align: left; color: var(--fg-muted); }
 .gap-bar .all:hover { color: var(--accent); }
+
+/* ---- per-file extras (phase 2) ---- */
+
+.tag.dim { font-style: italic; }
+
+/* The change block n / p last jumped to: an accent edge down all its rows. */
+tr.hunk-focus > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+
+/* The code view has one line-number column, so the marker column pins one
+   number-width in. */
+table.diff.plain td.code::before { left: calc(var(--ln-digits, 3) * 1ch + 16px); }
+/* ...and its only number column is a `.new` one, which the two-column rule
+   above would pin one column in, on top of the code. */
+table.diff.plain td.ln.new { left: 0; }
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--st-mod);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+}
+.notice span { flex: 1 1 auto; }
+button.close { border: 0; background: none; padding: 0 6px; font-size: 16px; line-height: 1; color: var(--fg-muted); }
+button.close:hover { color: var(--fg); background: var(--bg-hover); }
+button.icon { padding: 2px 8px; min-width: 28px; }
+button.icon[aria-pressed="true"] { color: var(--accent); }
+
+/* ---- sidebar ---- */
+
+#sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+#sidebar-resizer {
+  width: 5px;
+  cursor: col-resize;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+  touch-action: none;
+}
+#sidebar-resizer:hover, #sidebar-resizer.dragging,
+#panel-divider:hover, #panel-divider.dragging { background: var(--accent); }
+#panel-divider {
+  flex: none;
+  height: 5px;
+  cursor: row-resize;
+  border-top: 1px solid var(--border);
+  touch-action: none;
+}
+/* While dragging, nothing else should react to the pointer or select text. */
+body.resizing { user-select: none; cursor: col-resize; }
+
+.panel { display: flex; flex-direction: column; min-height: 0; }
+#changes-panel { flex: 0 0 45%; }
+#files-panel { flex: 1 1 0; }
+.panel.collapsed { flex: 0 0 auto !important; }
+.panel.collapsed .panel-body { display: none; }
+/* One panel collapsed: the other takes the room, whichever it is. */
+#sidebar.one-open .panel:not(.collapsed) { flex: 1 1 0 !important; }
+.panel + .panel, #panel-divider[hidden] + .panel { border-top: 1px solid var(--border); }
+#panel-divider:not([hidden]) + .panel { border-top: 0; }
+
+.panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 4px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+.panel.collapsed .panel-head { border-bottom: 0; }
+.panel-head .spacer { flex: 1 1 auto; }
+.panel-head .count { color: var(--fg-muted); font-size: 12px; }
+.panel-toggle {
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  font-weight: 600;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.panel-toggle::before { content: "▼"; display: inline-block; width: 16px; font-size: 9px; color: var(--fg-muted); }
+.panel-toggle[aria-expanded="false"]::before { content: "▶"; }
+.panel-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.seg.small button { font-size: 11px; padding: 0 8px; }
+
+#revset-form { flex: none; padding: 6px 8px; }
+#revset {
+  width: 100%;
+  font: 12px/1.5 var(--mono);
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+.inline-error {
+  flex: none;
+  margin: 0 8px 6px;
+  padding: 6px 8px;
+  max-height: 9em;
+  overflow: auto;
+  font: 11px/1.4 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--st-del);
+  border: 1px solid var(--st-del);
+  border-radius: 6px;
+}
+.empty-note { padding: 12px; color: var(--fg-muted); }
+.empty-note.more { font-size: 12px; border-top: 1px solid var(--border); }
+/* The "Immutable history" fold under the list. Sticky: once opened the
+   list may be long, and the way to close it should not scroll away. */
+.fold-row {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px 2px 4px;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+}
+.fold-row button { border: 0; background: none; padding: 2px 6px; font-size: 12px; color: var(--fg-muted); white-space: nowrap; flex: none; }
+.fold-row .fold-toggle { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fold-row button:hover { color: var(--fg); background: var(--bg-hover); }
+.fold-toggle::before { content: "▶"; display: inline-block; width: 16px; font-size: 9px; }
+.fold-toggle[aria-expanded="true"]::before { content: "▼"; }
+.fold-row .fold-more { color: var(--accent); }
+
+/* A rejected range is explained over the bottom of the list, not above it:
+   pushing the rows down would put a different change under the pointer. */
+#changes-panel .panel-body { position: relative; }
+#range-error {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 36px; /* clear of the sticky fold row */
+  z-index: 3;
+  margin: 0;
+  background: var(--bg);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .25);
+  cursor: pointer;
+}
+
+/* ---- change list ---- */
+
+#change-list { flex: 1 1 auto; min-height: 0; overflow: auto; user-select: none; }
+#change-list.busy { opacity: .6; }
+.chg {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 8px 0 6px;
+  cursor: pointer;
+  /* A row is a whole number of 17px lines — the graph's grid (changes.js
+     LINE_H) — with no padding or border, so its rails meet the next row's. */
+  line-height: 17px;
+  overflow: hidden;
+}
+/* Hover and selection cover the change's own two lines only; lines below
+   them ("(elided revisions)") belong to the graph, not to the change. */
+.chg:hover { background: linear-gradient(var(--bg-hover), var(--bg-hover)) top / 100% 34px no-repeat; }
+.chg[aria-selected="true"] {
+  background:
+    linear-gradient(var(--accent), var(--accent)) left top / 3px 34px no-repeat,
+    linear-gradient(var(--sel-bg), var(--sel-bg)) top / 100% 34px no-repeat;
+}
+.chg:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.chg .graph { flex: none; display: block; margin-right: 6px; color: var(--graph); }
+.chg .graph .rail { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.chg .graph .node { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.chg .graph .node.normal { stroke: var(--fg-muted); }
+/* Only the working copy's own mark takes the accent, not its rail. */
+.chg .graph .node.wc { fill: var(--accent); stroke: var(--accent); }
+.chg .graph .node.immutable { fill: var(--fg-muted); stroke: var(--fg-muted); }
+.chg .graph .node.conflict { stroke: var(--st-del); stroke-width: 2; }
+/* Fallback when jj's graph style cannot be drawn: its text, as it came. */
+.chg .graph.text { white-space: pre; font: 13px/17px var(--mono); }
+.chg-line.label { font-size: 11px; font-style: italic; color: var(--fg-muted); }
+.chg-body { flex: 1 1 auto; min-width: 0; }
+.chg-line { display: flex; align-items: baseline; gap: 6px; height: 17px; white-space: nowrap; overflow: hidden; }
+.chg-line .desc { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.chg-line .desc.none { color: var(--fg-muted); font-style: italic; }
+.chg-line.meta { font-size: 11px; color: var(--fg-muted); }
+.chg-line.meta .who { overflow: hidden; text-overflow: ellipsis; min-width: 3ch; }
+.chg-line.meta .age { flex: none; }
+.chg-line .chg-id { font-size: 12px; }
+.chg-line .tag { font-size: 10px; line-height: 13px; padding: 0 5px; }
+.tag.bookmark { color: var(--st-ren); border-color: var(--st-ren); overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 4ch; }
+.tag.wc { color: var(--accent); border-color: var(--accent); font-family: var(--mono); font-weight: 600; }
+
+/* ---- file tree ---- */
+
+#tree { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 0; user-select: none; }
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding-right: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tree-row:hover { background: var(--bg-hover); }
+.tree-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tree-row.current { background: var(--sel-bg); box-shadow: inset 3px 0 0 var(--accent); }
+.tree-row .twisty { flex: none; width: 14px; text-align: center; font-size: 9px; color: var(--fg-muted); }
+.tree-row.tree-dir .twisty::before { content: "▶"; }
+.tree-row.tree-dir[aria-expanded="true"] .twisty::before { content: "▼"; }
+.tree-row .name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tree-row.tree-dir .name { color: var(--fg-muted); }
+.tree-row.unchanged .name { color: var(--fg-muted); }
+/* Viewed files step back — muted and struck through, but still readable
+   (the muted colour keeps 4.5:1); the badge keeps saying what happened. */
+.tree-row.viewed .name { color: var(--fg-muted); text-decoration: line-through; }
+.tree-row.viewed .badge { opacity: .75; }
+.tree-row .counts { flex: none; display: flex; gap: 4px; font: 11px var(--mono); }
+.tree-row .badge { width: 16px; height: 16px; font-size: 10px; line-height: 16px; }
+
+/* ---- overlays: finder and help ---- */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 16px 16px;
+  background: rgba(0, 0, 0, .35);
+}
+.finder, .help {
+  width: min(680px, 100%);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .3);
+  overflow: hidden;
+}
+.finder-input {
+  flex: none;
+  margin: 10px;
+  padding: 6px 10px;
+  font: 14px var(--mono);
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.finder-list { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.finder-row { display: flex; align-items: center; gap: 8px; padding: 3px 12px; cursor: pointer; font: 12px/20px var(--mono); }
+.finder-row[aria-selected="true"] { background: var(--sel-bg); box-shadow: inset 3px 0 0 var(--accent); }
+.finder-row .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); }
+.finder-row .path b { color: var(--fg); font-weight: 700; }
+.badge.none { background: none; }
+.finder-status { flex: none; padding: 6px 12px; font-size: 12px; color: var(--fg-muted); border-top: 1px solid var(--border); }
+.finder-status:empty { display: none; }
+
+.help { width: min(520px, 100%); padding: 14px 18px 16px; overflow: auto; }
+.help-head { display: flex; align-items: center; justify-content: space-between; }
+.help h2 { margin: 0; font-size: 15px; }
+.help-keys { border-collapse: collapse; margin: 10px 0; }
+.help-keys td { padding: 3px 0; vertical-align: baseline; }
+/* Keys sit right against their description, whatever the widest key is. */
+.help-keys td:first-child { padding-right: 12px; white-space: nowrap; text-align: right; }
+.help-note { margin: 0 0 12px; color: var(--fg-muted); font-size: 12px; }
+
+kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 4px;
+  font: 11px/16px var(--mono);
+  text-align: center;
+  color: var(--fg-muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}
+kbd + kbd { margin-left: 3px; }
+
+/* ---- hint bar ---- */
+
+#hints {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 23px;
+  padding: 0 10px;
+  font-size: 11px;
+  /* Subtle, but text: the muted colour is about 5:1 on this background. */
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+}
+/* One line high and wrapping: whatever does not fit wraps out of sight, so
+   hints drop from the right as the window narrows. */
+.hint-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  overflow: hidden;
+}
+.hint { flex: none; height: 22px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.hint kbd { min-width: 16px; font-size: 10px; line-height: 14px; border-bottom-width: 1px; }
+.hint .or { opacity: .6; margin: 0 -2px; }
+button.help-hint { border: 0; background: none; padding: 0 4px; color: inherit; font-size: 11px; }
+button.help-hint:hover { color: var(--fg); background: var(--bg-hover); }
+
+/* ---- "repository changed" pill ---- */
+
+.pill {
+  position: fixed;
+  right: 20px;
+  bottom: 36px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px 5px 14px;
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .2);
+}
+.pill button { border-radius: 999px; border-color: var(--accent); color: var(--accent); padding: 1px 12px; }
+
+/* ---- narrow windows ---- */
+
+/* The top bar sheds what has a shortcut or is repeated elsewhere, so the
+   page never scrolls sideways; the sidebar's width is capped in sidebar.js. */
+#topbar { overflow: hidden; }
+.controls { min-width: 0; }
+@media (max-width: 900px) {
+  .brand { display: none; }
+  .selection .meta { display: none; }
+}
+@media (max-width: 700px) {
+  #topbar { gap: 8px; padding: 6px 8px; }
+  .totals, #wrap-label { display: none; }
+  .controls { gap: 6px; }
+  .seg button, #reload { padding: 2px 7px; }
+  #main { padding-left: 6px; padding-right: 6px; }
+}
+@media (max-width: 480px) {
+  .selection .tag { display: none; }
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"hash/fnv"
 	"net"
 	"net/http"
 	"os"
@@ -19,7 +20,8 @@ import (
 const usage = `usage: diffview [flags] [revset...]
 
 Opens a web view of the diff of the given changes (default: @). Several
-revsets are combined and must form one contiguous range.
+revsets are combined and must form one contiguous range. This is only the
+initial selection: the page's change list can select any other change or range.
 
 flags:
 `
@@ -35,8 +37,10 @@ func main() {
 
 func run(args []string) error {
 	fs := flag.NewFlagSet("diffview", flag.ContinueOnError)
-	port := fs.Int("port", 0, "port to listen on (default: any free port)")
+	port := fs.Int("port", 0, "port to listen on (default: one derived from the repo path, or any free port if that is taken)")
 	noOpen := fs.Bool("no-open", false, "do not open the browser")
+	scan := fs.Duration("scan-interval", server.DefaultScanInterval,
+		"how often to check tracked files for uncommitted edits while a page is open; read-only (0 = never)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
 		fs.PrintDefaults()
@@ -66,7 +70,7 @@ func run(args []string) error {
 		return err
 	}
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	ln, err := listen(*port, repo.Root)
 	if err != nil {
 		return err
 	}
@@ -75,7 +79,35 @@ func run(args []string) error {
 	if !*noOpen {
 		openBrowser(url)
 	}
-	return http.Serve(ln, server.New(repo, from, to))
+	opts := server.Options{From: from, To: to, ScanInterval: *scan}
+	if *scan <= 0 {
+		opts.ScanInterval = -1
+	}
+	return http.Serve(ln, server.New(repo, opts))
+}
+
+// defaultPort gives each repo its own port, the same on every run. The
+// browser keys localStorage (preferences, viewed marks) on the origin, port
+// included, so a random port would forget them at every restart.
+func defaultPort(root string) int {
+	h := fnv.New32a()
+	h.Write([]byte(root))
+	return 20000 + int(h.Sum32()%40000)
+}
+
+// listen binds 127.0.0.1 on the requested port; with none requested, on
+// the repo's default port, or on any free one if that is in use.
+func listen(port int, root string) (net.Listener, error) {
+	if port != 0 {
+		return net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	}
+	want := defaultPort(root)
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", want))
+	if err == nil {
+		return ln, nil
+	}
+	fmt.Fprintf(os.Stderr, "diffview: port %d (this repo's usual one) is in use; using a free port — saved preferences and viewed marks are per port\n", want)
+	return net.Listen("tcp", "127.0.0.1:0")
 }
 
 // parseArgs lets flags and revsets be mixed in any order, which the flag

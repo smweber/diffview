@@ -11,6 +11,7 @@
 </head>
 <body>
   <header id="topbar">
+    <button type="button" id="sidebar-toggle" class="icon" aria-label="Toggle the sidebar" aria-pressed="true">☰</button>
     <span class="brand">diffview</span>
     <div id="selection" class="selection"></div>
     <div id="totals" class="totals"></div>
@@ -19,16 +20,56 @@
         <button type="button" data-view="unified">Unified</button>
         <button type="button" data-view="split">Split</button>
       </div>
-      <label class="check"><input type="checkbox" id="wrap"> Wrap</label>
-      <button type="button" id="reload" title="Snapshot the working copy and reload the diff">Reload</button>
+      <label class="check" id="wrap-label"><input type="checkbox" id="wrap"> Wrap</label>
+      <button type="button" id="reload">Reload</button>
+      <button type="button" id="help" class="icon" aria-label="Keyboard shortcuts">?</button>
     </div>
   </header>
   <div id="layout">
-    <!-- Phase 2 puts the Changes and Files panels here. -->
-    <aside id="sidebar" hidden></aside>
+    <aside id="sidebar" aria-label="Changes and files">
+      <section class="panel" id="changes-panel" data-panel="changes">
+        <div class="panel-head">
+          <button type="button" class="panel-toggle" aria-expanded="true">Changes</button>
+          <span class="count" id="changes-count"></span>
+        </div>
+        <div class="panel-body">
+          <form id="revset-form">
+            <input type="text" id="revset" placeholder="revset — empty for the default log" spellcheck="false"
+                   autocomplete="off" autocapitalize="off" aria-label="Revset listed below"
+                   title="Which changes to list, as a jj revset. Enter to apply, Esc to cancel.">
+          </form>
+          <div id="revset-error" class="inline-error" role="alert" hidden></div>
+          <div id="range-error" class="inline-error" role="alert" hidden></div>
+          <div id="change-list" role="listbox" aria-label="Changes" aria-multiselectable="true"></div>
+        </div>
+      </section>
+      <div id="panel-divider" role="separator" aria-orientation="horizontal" title="Drag to resize"></div>
+      <section class="panel" id="files-panel" data-panel="files">
+        <div class="panel-head">
+          <button type="button" class="panel-toggle" aria-expanded="true">Files</button>
+          <span class="spacer"></span>
+          <div class="seg small" role="group" aria-label="Files shown">
+            <button type="button" data-tree-mode="changed" title="Only the files changed in the selection">Changed</button>
+            <button type="button" data-tree-mode="all" title="Every file at the selection's newest change">All files</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div id="tree" role="tree" aria-label="Files"></div>
+        </div>
+      </section>
+    </aside>
+    <div id="sidebar-resizer" role="separator" aria-orientation="vertical" title="Drag to resize; double-click to reset"></div>
     <main id="main">
+      <div id="notice" class="notice" role="status" hidden></div>
       <div id="files"></div>
+      <div id="codeview" hidden></div>
     </main>
+  </div>
+  <!-- Shortcut hints; built by help.js, hidden via the ? overlay. -->
+  <footer id="hints" aria-label="Keyboard shortcut hints"></footer>
+  <div id="pill" class="pill" role="status" hidden>
+    <span>Repository changed</span>
+    <button type="button" id="pill-reload">Reload</button>
   </div>
 </body>
 </html>

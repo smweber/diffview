@@ -33,6 +33,12 @@ func (e *Error) Error() string {
 	return msg
 }
 
+// NoSuchRevision reports whether jj failed because a revision named in a
+// revset does not exist (for instance a change that has been abandoned).
+func (e *Error) NoSuchRevision() bool {
+	return strings.Contains(e.Stderr, "doesn't exist")
+}
+
 type Repo struct {
 	Root string
 }

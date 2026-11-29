@@ -97,3 +97,21 @@ export function changePairs(types) {
     .filter((p) => p.left !== null && p.right !== null && p.left !== p.right)
     .map((p) => [p.left, p.right]);
 }
+
+// changeBlocks returns the runs of consecutive changed rows — the "hunks"
+// that next/previous-hunk navigation steps through — as {start, end}.
+export function changeBlocks(types) {
+  const out = [];
+  for (let i = 0; i < types.length; i++) {
+    if (types[i] === 'eq') continue;
+    const start = i;
+    while (i < types.length && types[i] !== 'eq') i++;
+    out.push({ start, end: i });
+  }
+  return out;
+}
+
+// gapContaining returns the gap that hides row `index`, or null.
+export function gapContaining(gaps, index) {
+  return gaps.find((g) => index >= g.start && index < g.end) || null;
+}

@@ -26,3 +26,31 @@ func TestParseArgsMixesFlagsAndRevsets(t *testing.T) {
 		t.Errorf("no args: %v %v", got, err)
 	}
 }
+
+func TestDefaultPortIsStablePerRepo(t *testing.T) {
+	a, b := defaultPort("/home/u/src/one"), defaultPort("/home/u/src/two")
+	if a != defaultPort("/home/u/src/one") || a == b {
+		t.Errorf("ports %d, %d", a, b)
+	}
+	for _, p := range []int{a, b, defaultPort(""), defaultPort("/")} {
+		if p < 20000 || p >= 60000 {
+			t.Errorf("port %d out of range", p)
+		}
+	}
+}
+
+func TestListenFallsBackWhenTheDefaultPortIsTaken(t *testing.T) {
+	first, err := listen(0, "/some/repo")
+	if err != nil {
+		t.Skipf("default port unavailable here: %v", err)
+	}
+	defer first.Close()
+	second, err := listen(0, "/some/repo")
+	if err != nil {
+		t.Fatalf("no fallback: %v", err)
+	}
+	defer second.Close()
+	if first.Addr().String() == second.Addr().String() {
+		t.Error("two listeners on one address")
+	}
+}

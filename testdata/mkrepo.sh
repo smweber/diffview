@@ -12,6 +12,20 @@
 #                                             binary change, mode-only change, empty file   (bookmark: main)
 #   4 [@-]    Tune schema and scripts         SQL/bash/fish/TOML/Gleam edits, no-newline-at-EOF and CRLF cases
 #   5 [@]     (no description)                working-copy edits: Go edit, new Python file
+#
+# Beside that linear run (which other tooling selects as @---::@), a side
+# branch off change 3, so the change list has more than a straight line:
+#
+#   6 Add layered config loader               deep single-child directories   (bookmark: feature/config)
+#   7 Wire config into the server (WIP)       empty change, child of 6
+#   8 Merge config loader into schema work    merge of 4 and 7, adds one file
+#
+# Change 2 carries the tag v0.1. With jj's built-in configuration a tagged
+# change and its ancestors are immutable, so changes 1 and 2 are immutable
+# and plain `jj log` leaves change 1 out as "(elided revisions)" — the
+# immutable history diffview folds away. (A tag, not a repo-level
+# immutable_heads() alias: jj keeps per-repo config under the user's own
+# config directory, and a fixture must not write there.)
 set -euo pipefail
 
 dir=${1:?usage: mkrepo.sh <dir>}
@@ -687,5 +701,70 @@ if __name__ == "__main__":
     sys.exit(main(*sys.argv[1:]))
 EOF
 jj status > /dev/null
+
+# ---------------------------------------------------------------- side branch (changes 6-8)
+# Built by visiting the branch and coming back, so @ stays change 5.
+wc=$(jj log --no-graph -r @ -T change_id)
+tune=$(jj log --no-graph -r @- -T change_id)
+jj new @-- -m "Add layered config loader"
+mkdir -p pkg/config/internal/loader/testdata pkg/config/schema/v1
+cat > pkg/config/internal/loader/loader.go <<'EOF'
+// Package loader reads layered configuration: defaults, file, environment.
+package loader
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+// Layer is one source of settings; later layers win.
+type Layer map[string]string
+
+// Merge flattens layers into one, last writer wins.
+func Merge(layers ...Layer) Layer {
+	out := Layer{}
+	for _, l := range layers {
+		for k, v := range l {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// Env returns the settings found in the environment under prefix.
+func Env(prefix string) Layer {
+	out := Layer{}
+	for _, kv := range os.Environ() {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && strings.HasPrefix(k, prefix) {
+			out[strings.ToLower(strings.TrimPrefix(k, prefix))] = v
+		}
+	}
+	return out
+}
+
+func (l Layer) String() string {
+	return fmt.Sprintf("%d settings", len(l))
+}
+EOF
+cat > pkg/config/internal/loader/testdata/sample.toml <<'EOF'
+[server]
+port = 9999
+EOF
+cat > pkg/config/schema/v1/settings.sql <<'EOF'
+CREATE TABLE settings (
+    key   text PRIMARY KEY,
+    value text NOT NULL
+);
+EOF
+sed -i 's|^level = "info"|level = "debug"|' config.toml
+jj bookmark create feature/config -r @
+jj new -m "Wire config into the server (WIP)"
+wip=$(jj log --no-graph -r @ -T change_id)
+jj new "$tune" "$wip" -m "Merge config loader into schema work"
+printf 'Config loading is layered: defaults, file, environment.\n' > docs/config.md
+jj edit "$wc"
+jj tag set v0.1 -r @---
 
 echo "fixture repo ready: $PWD"

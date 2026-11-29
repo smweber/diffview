@@ -29,8 +29,11 @@ type File struct {
 	OldPath, NewPath string
 	Status           string
 	OldMode, NewMode string
-	Binary           bool
-	Hunks            []Hunk
+	// The "index" header line (old and new blob ids), "" when jj prints
+	// none; it identifies the content on both sides without reading it.
+	Index  string
+	Binary bool
+	Hunks  []Hunk
 	// The last line of the old / new file has no trailing newline.
 	OldNoEOL, NewNoEOL bool
 	Added, Removed     int
@@ -117,6 +120,8 @@ func parseHeaderLine(f *File, line string) {
 		f.Status, f.OldPath = Copied, unquote(line[len("copy from "):])
 	case strings.HasPrefix(line, "copy to "):
 		f.Status, f.NewPath = Copied, unquote(line[len("copy to "):])
+	case key == "index":
+		f.Index = val
 	case strings.HasPrefix(line, "Binary files "), line == "GIT binary patch":
 		f.Binary = true
 	case key == "---":

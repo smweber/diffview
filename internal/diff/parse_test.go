@@ -268,3 +268,21 @@ func TestParseEmptyAndGarbage(t *testing.T) {
 		t.Errorf("truncated hunk: err = %v", err)
 	}
 }
+
+// The index line identifies both sides' content; the server hashes it into
+// each file's "sig".
+func TestParseKeepsIndexLine(t *testing.T) {
+	files, err := Parse([]byte("diff --git a/a.txt b/a.txt\n" +
+		"index 1111111111..2222222222 100644\n" +
+		"--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-index 9..9\n+new\n" +
+		"diff --git a/old.txt b/new.txt\nrename from old.txt\nrename to new.txt\n"))
+	if err != nil || len(files) != 2 {
+		t.Fatalf("files = %+v, err %v", files, err)
+	}
+	if files[0].Index != "1111111111..2222222222 100644" {
+		t.Errorf("index = %q", files[0].Index)
+	}
+	if files[1].Index != "" {
+		t.Errorf("pure rename index = %q", files[1].Index)
+	}
+}

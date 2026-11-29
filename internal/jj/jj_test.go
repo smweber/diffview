@@ -220,14 +220,14 @@ func TestResolveRejectsSideBranch(t *testing.T) {
 	repo := newRepo(t)
 	jjIn(t, repo.Root, "new", "--no-edit", "@--", "-m", "side")
 	for _, args := range [][]string{
-		{"@--", "@", `description("side")`},
-		{`description("side")`, "@", "@--"},
+		{"@--", "@", `description(substring:"side")`},
+		{`description(substring:"side")`, "@", "@--"},
 	} {
 		if from, to, err := repo.Resolve(ctx, args); err == nil || !strings.Contains(err.Error(), "contiguous") {
 			t.Errorf("Resolve(%v) = %q %q %v, want contiguity error", args, from, to, err)
 		}
 	}
-	if _, _, err := repo.Resolve(ctx, []string{"@--", `description("side")`}); err != nil {
+	if _, _, err := repo.Resolve(ctx, []string{"@--", `description(substring:"side")`}); err != nil {
 		t.Errorf("first + side is contiguous: %v", err)
 	}
 }
@@ -280,5 +280,71 @@ func TestCancelledContext(t *testing.T) {
 	cancel()
 	if _, err := repo.Log(dead, "@", 0); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
+// LogGraph lists in `jj log` order — a side branch stays together instead of
+// being interleaved by commit age — and each change carries its graph lines.
+func TestLogGraph(t *testing.T) {
+	repo := newRepo(t)
+	// first -> second -> @, plus first -> side1 -> side2 created afterwards.
+	jjIn(t, repo.Root, "new", "--no-edit", "@--", "-m", "side1")
+	jjIn(t, repo.Root, "new", "--no-edit", `description(substring:"side1")`, "-m", "side2")
+	changes, err := repo.LogGraph(ctx, "all()", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, c := range changes {
+		order = append(order, strings.SplitN(c.Description, "\n", 2)[0])
+		if len(c.Graph) == 0 || strings.TrimSpace(c.Graph[0]) == "" {
+			t.Errorf("%q has no graph node: %q", c.Description, c.Graph)
+		}
+		for _, g := range c.Graph {
+			if strings.Contains(g, "{") {
+				t.Errorf("graph line holds template text: %q", g)
+			}
+		}
+	}
+	got := strings.Join(order, ",")
+	if got != ",second,side2,side1,first," && got != "side2,side1,,second,first," {
+		t.Errorf("order = %q, want each branch contiguous", got)
+	}
+	if changes[0].ChangeID == "" || len(changes[len(changes)-1].CommitID) != 40 {
+		t.Errorf("fields not parsed: %+v", changes[0])
+	}
+	// The second branch listed is drawn beside the first, so its node line
+	// is longer than a first-column one.
+	if len(changes[2].Graph[0]) <= len(changes[0].Graph[0]) {
+		t.Errorf("side branch not indented: %q vs %q", changes[2].Graph[0], changes[0].Graph[0])
+	}
+
+	plain, err := repo.Log(ctx, "all()", 0)
+	if err != nil || len(plain) != len(changes) || plain[0].Graph != nil {
+		t.Errorf("Log: %d changes (graph %q), err %v", len(plain), plain[0].Graph, err)
+	}
+	if limited, err := repo.LogGraph(ctx, "all()", 2); err != nil || len(limited) != 2 {
+		t.Errorf("limit: %d changes, err %v", len(limited), err)
+	}
+	if def, err := repo.LogGraph(ctx, "", 0); err != nil || len(def) == 0 {
+		t.Errorf("default revset: %d changes, err %v", len(def), err)
+	}
+	// Elided history is drawn, and stays out of the JSON.
+	sparse, err := repo.LogGraph(ctx, "@ | root()", 0)
+	if err != nil || len(sparse) != 2 || !strings.Contains(strings.Join(sparse[0].Graph, "\n"), "elided") {
+		t.Errorf("sparse log = %+v, err %v", sparse, err)
+	}
+}
+
+func TestNoSuchRevision(t *testing.T) {
+	repo := newRepo(t)
+	_, err := repo.Log(ctx, "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzy", 0)
+	var jjErr *Error
+	if !errors.As(err, &jjErr) || !jjErr.NoSuchRevision() {
+		t.Errorf("missing change id: err = %v", err)
+	}
+	_, err = repo.Log(ctx, "nope(", 0)
+	if !errors.As(err, &jjErr) || jjErr.NoSuchRevision() {
+		t.Errorf("syntax error counted as a missing revision: %v", err)
 	}
 }

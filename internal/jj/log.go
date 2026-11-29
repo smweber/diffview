@@ -26,6 +26,20 @@ type Change struct {
 	WorkingCopy  bool     `json:"workingCopy"`
 	Immutable    bool     `json:"immutable"`
 	Divergent    bool     `json:"divergent"`
+	// Graph is set by LogGraph only: jj's graph drawing for this change. The
+	// first entry is the prefix of the change's own line (its node), the
+	// rest are the lines up to the next change (edges, "~ (elided revisions)").
+	Graph []string `json:"graph,omitempty"`
+}
+
+// Ref is the revset that names this change: its change id, or — when the
+// change is divergent and the bare id is therefore an error in jj — the
+// commit id of this particular version.
+func (c *Change) Ref() string {
+	if c.Divergent {
+		return c.CommitID
+	}
+	return c.ChangeID
 }
 
 type Person struct {
@@ -81,16 +95,72 @@ func (r *Repo) Log(ctx context.Context, revset string, limit int) ([]Change, err
 	return parseLog(out)
 }
 
+// LogGraph is Log in the order and with the graph `jj log` itself shows
+// (which groups branches; --no-graph order interleaves them). Each change
+// carries its slice of the drawing in Graph.
+func (r *Repo) LogGraph(ctx context.Context, revset string, limit int) ([]Change, error) {
+	// The extra blank line gives every change a second row, as in jj's own
+	// two-line log, so edges have somewhere to be drawn.
+	args := []string{"log", "-T", logTemplate + ` ++ "\n"`}
+	if revset != "" {
+		args = append(args, "--revisions="+revset)
+	}
+	if limit > 0 {
+		args = append(args, "--limit="+strconv.Itoa(limit))
+	}
+	out, err := r.read(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	return parseLog(out)
+}
+
+// builtinLogRevset is jj's own default for revsets.log, used only if jj
+// will not say what the setting is.
+const builtinLogRevset = "present(@) | ancestors(immutable_heads().., 2) | trunk()"
+
+// DefaultLogRevset is the revset plain `jj log` lists: the user's
+// revsets.log, which jj reports as its built-in default when unset.
+func (r *Repo) DefaultLogRevset(ctx context.Context) string {
+	out, err := r.read(ctx, "config", "get", "revsets.log")
+	if revset := strings.TrimSpace(string(out)); err == nil && revset != "" {
+		return revset
+	}
+	return builtinLogRevset
+}
+
+// Any reports whether revset matches at least one change, without listing
+// more than that one.
+func (r *Repo) Any(ctx context.Context, revset string) (bool, error) {
+	out, err := r.read(ctx, "log", "--no-graph", "--limit=1", "-T", `"x"`, "--revisions="+revset)
+	return len(out) > 0, err
+}
+
+// jsonStart is how every templated line begins; graph glyphs never contain it.
+const jsonStart = `{"commit":`
+
+// parseLog reads logTemplate output, with or without a graph around it.
 func parseLog(out []byte) ([]Change, error) {
 	changes := []Change{}
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(nil, 16<<20)
 	for sc.Scan() {
-		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+		line := sc.Text()
+		at := strings.Index(line, jsonStart)
+		if at < 0 {
+			// A graph-only line belongs to the change above it.
+			if rest := strings.TrimRight(line, " "); rest != "" && len(changes) > 0 && changes[len(changes)-1].Graph != nil {
+				last := &changes[len(changes)-1]
+				last.Graph = append(last.Graph, rest)
+			}
 			continue
 		}
+		var graph []string
+		if at > 0 {
+			graph = []string{line[:at]}
+		}
 		var l logLine
-		if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
+		if err := json.Unmarshal([]byte(line[at:]), &l); err != nil {
 			return nil, fmt.Errorf("parsing jj log output: %w", err)
 		}
 		if l.Bookmarks == nil {
@@ -110,13 +180,14 @@ func parseLog(out []byte) ([]Change, error) {
 			WorkingCopy:  l.WorkingCopy,
 			Immutable:    l.Immutable,
 			Divergent:    l.Divergent,
+			Graph:        graph,
 		})
 	}
 	return changes, sc.Err()
 }
 
 // Resolve turns the revsets given on the command line into a selection: the
-// oldest and newest change ids of one contiguous, linear run of changes.
+// oldest and newest change of one contiguous run, each named by its Ref.
 func (r *Repo) Resolve(ctx context.Context, revsets []string) (from, to string, err error) {
 	parts := make([]string, len(revsets))
 	for i, rs := range revsets {
@@ -129,7 +200,7 @@ func (r *Repo) Resolve(ctx context.Context, revsets []string) (from, to string, 
 	if len(changes) == 0 {
 		return "", "", errors.New("revset matched no changes")
 	}
-	to, from = changes[0].ChangeID, changes[len(changes)-1].ChangeID
+	to, from = changes[0].Ref(), changes[len(changes)-1].Ref()
 	span, err := r.Log(ctx, Range(from, to), 0)
 	if err != nil {
 		return "", "", err

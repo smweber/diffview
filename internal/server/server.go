@@ -9,21 +9,58 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"diffview/internal/highlight"
 	"diffview/internal/jj"
 	"diffview/web"
 )
 
+// Options configures New. The zero value of each interval picks its default.
+type Options struct {
+	// The initial selection (from the command line): what /api/diff shows
+	// when the page does not ask for a selection of its own.
+	From, To string
+	// PollInterval is how often the operation id is read while a page is
+	// listening on /api/events.
+	PollInterval time.Duration
+	// ScanInterval is how often the tracked working-copy files are stat'ed
+	// (read-only) while a page is listening, to notice uncommitted edits;
+	// negative turns the scan off.
+	ScanInterval time.Duration
+}
+
+const (
+	DefaultPollInterval = time.Second
+	DefaultScanInterval = 2 * time.Second
+)
+
 type Server struct {
 	repo *jj.Repo
-	// The selection given on the command line; /api/diff falls back to it.
+	// The initial selection; the server itself holds no "current" selection,
+	// each page passes the one it is showing.
 	from, to string
+	watch    *watcher
 }
 
 // New returns the handler for everything diffview serves.
-func New(repo *jj.Repo, from, to string) http.Handler {
-	s := &Server{repo: repo, from: from, to: to}
+func New(repo *jj.Repo, opts Options) http.Handler {
+	return build(repo, opts).handler()
+}
+
+func build(repo *jj.Repo, opts Options) *Server {
+	if opts.PollInterval == 0 {
+		opts.PollInterval = DefaultPollInterval
+	}
+	if opts.ScanInterval == 0 {
+		opts.ScanInterval = DefaultScanInterval
+	}
+	s := &Server{repo: repo, from: opts.From, to: opts.To}
+	s.watch = newWatcher(repo, opts.PollInterval, opts.ScanInterval)
+	return s
+}
+
+func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/log", s.handleLog)
 	mux.HandleFunc("GET /api/diff", s.handleDiff)
@@ -31,6 +68,7 @@ func New(repo *jj.Repo, from, to string) http.Handler {
 	mux.HandleFunc("GET /api/file", s.handleFile)
 	mux.HandleFunc("GET /api/tree", s.handleTree)
 	mux.HandleFunc("POST /api/refresh", s.handleRefresh)
+	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such endpoint")
 	})
@@ -46,8 +84,20 @@ func New(repo *jj.Repo, from, to string) http.Handler {
 // localOnly rejects requests whose Host (or Origin, when a browser sends one)
 // is not this machine. Binding to 127.0.0.1 is not enough: with DNS rebinding
 // a hostile page can reach the port under its own hostname.
+//
+// It also rejects API requests a browser marks as coming from another site.
+// "No-cors" requests — <img src>, <script src>, a navigation — carry no
+// Origin header, so the check above does not see them; Sec-Fetch-Site does.
+// The page's own requests say "same-origin"; "none" is the user typing a
+// URL. Clients that send no such header (curl, tests) are not browsers
+// being steered by a hostile page.
 func localOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if site := r.Header.Get("Sec-Fetch-Site"); strings.HasPrefix(r.URL.Path, "/api/") &&
+			site != "" && site != "same-origin" && site != "none" {
+			writeError(w, http.StatusForbidden, "forbidden cross-site request")
+			return
+		}
 		if !isLocalHost(r.Host) {
 			writeError(w, http.StatusForbidden, "forbidden host")
 			return
@@ -99,6 +149,9 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 // writeErr maps an error to a status: jj rejecting the request (bad revset,
 // unknown path) is the caller's fault, anything else is ours. Requests the
 // client abandoned also land in the default case; nobody reads those.
+//
+// A revision that does not exist is 404 rather than 400 so the page can tell
+// "the selected change was abandoned" from a malformed request.
 func writeErr(w http.ResponseWriter, err error) {
 	var jjErr *jj.Error
 	switch {
@@ -106,6 +159,10 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusGatewayTimeout, err.Error())
 	case errors.As(err, &jjErr) && strings.Contains(jjErr.Stderr, "No such path"):
 		writeError(w, http.StatusNotFound, err.Error())
+	case errors.As(err, &jjErr) && jjErr.NoSuchRevision():
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.As(err, &jjErr) && strings.Contains(jjErr.Stderr, "revsets with gaps"):
+		writeError(w, http.StatusBadRequest, "These changes can't be viewed as one range: it has changes missing in between (a change inside it has a parent outside it).")
 	case errors.As(err, &jjErr):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
