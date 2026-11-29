@@ -1,0 +1,5 @@
+/diffview
+/bin/
+/dist/
+*.test
+*.out

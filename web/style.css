@@ -1,0 +1,333 @@
+:root {
+  --bg: #ffffff;
+  --bg-subtle: #f6f8fa;
+  --bg-hover: #eaeef2;
+  --fg: #1f2328;
+  --fg-muted: #656d76;
+  --border: #d0d7de;
+  --accent: #0969da;
+
+  --add-bg: #e6ffec;
+  --add-ln: #ccffd8;
+  --add-word: #aaf0bc;
+  --add-edge: #4ac26b;
+  --del-bg: #ffebe9;
+  --del-ln: #ffd7d5;
+  --del-word: #ffd7d4;
+  --del-edge: #ff8182;
+  --gap-bg: #ddf4ff;
+  --gap-hover: #b6e3ff;
+  --empty-bg: #f6f8fa;
+
+  --st-add: #1a7f37;
+  --st-del: #cf222e;
+  --st-mod: #9a6700;
+  --st-ren: #0969da;
+
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --line: 20px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --bg-subtle: #161b22;
+    --bg-hover: #21262d;
+    --fg: #e6edf3;
+    --fg-muted: #8d96a0;
+    --border: #30363d;
+    --accent: #58a6ff;
+
+    --add-bg: #12261e;
+    --add-ln: #1b4a2b;
+    --add-word: #0a3b1a;
+    --add-edge: #2ea043;
+    --del-bg: #2a1619;
+    --del-ln: #582227;
+    --del-word: #661219;
+    --del-edge: #da3633;
+    --gap-bg: #121d2f;
+    --gap-hover: #1c2d4a;
+    --empty-bg: #161b22;
+
+    --st-add: #3fb950;
+    --st-del: #f85149;
+    --st-mod: #d29922;
+    --st-ren: #58a6ff;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.4 var(--sans);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+button:hover { background: var(--bg-hover); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ---- top bar ---- */
+
+#topbar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 12px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.brand { font-weight: 600; letter-spacing: .02em; }
+.selection {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.selection .desc { overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.selection .desc.none { color: var(--fg-muted); font-style: italic; font-weight: 400; }
+/* When space runs out the author gives way before the description does. */
+.selection .desc { flex: 0 1 auto; min-width: 8ch; }
+.selection .meta { color: var(--fg-muted); flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chg-id { font-family: var(--mono); color: var(--fg-muted); flex: none; }
+.chg-id b { color: var(--accent); font-weight: 600; }
+.tag {
+  flex: none;
+  font-size: 11px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--fg-muted);
+}
+.tag.warn { color: var(--st-del); border-color: var(--st-del); }
+.totals { flex: none; color: var(--fg-muted); white-space: nowrap; }
+.controls { flex: none; display: flex; align-items: center; gap: 10px; }
+.check { display: flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
+.seg { display: flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; position: relative; }
+@media (prefers-color-scheme: dark) { .seg button[aria-pressed="true"] { color: #0d1117; } }
+.check:has(input:disabled) { color: var(--fg-muted); cursor: default; }
+
+.added { color: var(--st-add); }
+.removed { color: var(--st-del); }
+
+/* ---- layout ---- */
+
+#layout {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 0;
+}
+/* Explicit columns: the sidebar is hidden until phase 2 and must not let
+   the main pane slide into its track. */
+#sidebar { grid-column: 1; border-right: 1px solid var(--border); overflow: auto; }
+#main { grid-column: 2; overflow: auto; min-width: 0; padding: 0 12px 40vh; }
+#files { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
+
+.message { padding: 32px; text-align: center; color: var(--fg-muted); }
+.message.error { color: var(--st-del); white-space: pre-wrap; font-family: var(--mono); text-align: left; }
+
+/* ---- one file ---- */
+
+.file { border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.file-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  border-radius: 6px 6px 0 0;
+}
+.file.collapsed .file-header { border-bottom: 0; border-radius: 6px; }
+.file.collapsed .file-body { display: none; }
+.file-header .toggle {
+  border: 0;
+  background: none;
+  padding: 0 4px;
+  color: var(--fg-muted);
+  font-size: 11px;
+  width: 22px;
+}
+.file-header .toggle::before { content: "▼"; }
+.file.collapsed .file-header .toggle::before { content: "▶"; }
+.file-header .path {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-header .path .old { color: var(--fg-muted); font-weight: 400; }
+/* The monospace arrow glyph is tiny; draw it in the UI font. */
+.file-header .path .arrow { font: 400 14px/1 var(--sans); color: var(--fg-muted); padding: 0 6px; }
+.file-header .stats { flex: none; font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+.file-header .lang { flex: none; color: var(--fg-muted); font-size: 12px; }
+.file-header .spacer { flex: 1 1 auto; }
+.file-header .whole { flex: none; font-size: 12px; padding: 0 8px; }
+.file-header .whole[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+
+.badge {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  font: 600 11px/18px var(--mono);
+  text-align: center;
+  color: #fff;
+  background: var(--st-mod);
+}
+.badge.A { background: var(--st-add); }
+.badge.D { background: var(--st-del); }
+.badge.R, .badge.C { background: var(--st-ren); }
+@media (prefers-color-scheme: dark) { .badge { color: #0d1117; } }
+
+.file-body { overflow-x: auto; border-radius: 0 0 6px 6px; }
+.file-body .note { padding: 10px 14px; color: var(--fg-muted); }
+.file-body .note + .note { padding-top: 0; }
+.file-body .note.error { color: var(--st-del); }
+.file-body .placeholder { color: var(--fg-muted); padding: 10px 14px; }
+
+/* ---- diff table ---- */
+
+table.diff {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font: 12px/var(--line) var(--mono);
+  tab-size: 4;
+}
+table.diff td { height: var(--line); vertical-align: top; }
+
+td.ln {
+  width: 1%;
+  min-width: calc(var(--ln-digits, 3) * 1ch + 16px);
+  padding: 0 8px;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+  user-select: none;
+}
+/* Line numbers live in an attribute so they are never part of a copy. */
+td.ln::before { content: attr(data-line); }
+
+/* --row-bg is the cell's own (opaque) colour, reused by the sticky marker. */
+td.code {
+  --row-bg: var(--bg);
+  background: var(--row-bg);
+  padding: 0 10px 0 22px;
+  white-space: pre;
+}
+/* The +/− marker sits in the cell's left padding. */
+td.code::before {
+  content: "";
+  display: inline-block;
+  width: 22px;
+  height: var(--line);
+  margin-left: -22px;
+  vertical-align: top;
+  text-align: center;
+  color: var(--fg-muted);
+  background: var(--row-bg);
+  user-select: none;
+}
+td.code.add::before { content: "+"; }
+td.code.del::before { content: "−"; }
+
+/* With long unwrapped lines the unified table scrolls sideways; line numbers
+   and markers stay pinned to the left edge. Widths match td.ln's min-width. */
+table.diff.unified td.ln { position: sticky; left: 0; z-index: 1; }
+table.diff.unified td.ln.new { left: calc(var(--ln-digits, 3) * 1ch + 16px); }
+table.diff.unified td.code::before {
+  position: sticky;
+  left: calc(2 * (var(--ln-digits, 3) * 1ch + 16px));
+}
+
+td.code::after { color: var(--fg-muted); user-select: none; }
+td.code.cr::after { content: "␍"; }
+td.code.noeol::after { content: "  (no newline at end of file)"; font-style: italic; }
+td.code.cr.noeol::after { content: "␍  (no newline at end of file)"; }
+
+td.code.add { --row-bg: var(--add-bg); }
+td.code.del { --row-bg: var(--del-bg); }
+td.ln.add { background: var(--add-ln); color: var(--fg); }
+td.ln.del { background: var(--del-ln); color: var(--fg); }
+td.empty { --row-bg: var(--empty-bg); background: var(--empty-bg); }
+/* Word highlights. The fills are only as strong as lets every token colour
+   keep about 4:1 contrast on them (the limit is tight, so recompute before
+   changing them); the underline carries the rest of the emphasis. */
+td.code.add .wd { background: var(--add-word); box-shadow: inset 0 -1px 0 var(--add-edge); }
+td.code.del .wd { background: var(--del-word); box-shadow: inset 0 -1px 0 var(--del-edge); }
+
+/* Split mode always wraps: both sides share a row, so nothing can scroll. */
+body.wrap td.code, body[data-view="split"] td.code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Split view: fixed layout keeps the two halves the same width. */
+table.diff.split { table-layout: fixed; }
+table.diff.split col.ln { width: calc(var(--ln-digits, 3) * 1ch + 16px); }
+table.diff.split td.ln { width: auto; min-width: 0; }
+table.diff.split td.ln.new { border-left: 1px solid var(--border); }
+
+/* ---- collapsed unchanged lines ---- */
+
+tr.gap td {
+  height: auto;
+  padding: 0;
+  background: var(--gap-bg);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+tr.gap:first-child td { border-top: 0; }
+tr.gap:last-child td { border-bottom: 0; }
+.gap-bar {
+  position: sticky;
+  left: 0;
+  display: inline-flex;
+  align-items: stretch;
+  font-family: var(--sans);
+  font-size: 12px;
+}
+.gap-bar button {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+  padding: 2px 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.gap-bar button:hover { background: var(--gap-hover); }
+.gap-bar .all { flex: 1 1 auto; text-align: left; color: var(--fg-muted); }
+.gap-bar .all:hover { color: var(--accent); }
