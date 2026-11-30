@@ -25,6 +25,11 @@
   --st-ren: #0969da;
   --sel-bg: #ddf4ff;
   --graph: #8c959f;
+  /* Comments: a purple, which no diff or status colour uses. White text on
+     the edge colour is about 4.9:1 (the count pills). */
+  --cmt-edge: #8250df;
+  --cmt-ln: #ecdcff;
+  --cmt-tint: rgba(130, 80, 223, .09);
 
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
@@ -59,6 +64,9 @@
     --st-ren: #58a6ff;
     --sel-bg: #1c2d4a;
     --graph: #6e7681;
+    --cmt-edge: #a371f7;
+    --cmt-ln: #33265c;
+    --cmt-tint: rgba(163, 113, 247, .12);
   }
 }
 
@@ -87,7 +95,15 @@ button {
   cursor: pointer;
 }
 button:hover { background: var(--bg-hover); }
-button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:disabled { opacity: .5; cursor: default; }
+button:disabled:hover { background: var(--bg); }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The one action a group of buttons is there for. */
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover { background: var(--accent); filter: brightness(1.1); }
+button.primary:disabled:hover { background: var(--accent); filter: none; }
+button.danger { color: var(--st-del); }
+@media (prefers-color-scheme: dark) { button.primary { color: #0d1117; } }
 
 /* ---- top bar ---- */
 
@@ -144,13 +160,15 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 
 #layout {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
   min-height: 0;
+  position: relative; /* the review drawer floats over it when narrow */
 }
 /* Explicit columns: a hidden sidebar must not let the main pane slide into
    its track. */
 #sidebar { grid-column: 1; }
 #sidebar-resizer { grid-column: 2; }
+#review { grid-column: 4; }
 #main { grid-column: 3; overflow: auto; min-width: 0; padding: 0 12px 40vh; position: relative; }
 #files, #codeview { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
 body.loading #files { opacity: .6; transition: opacity .15s .2s; }
@@ -235,6 +253,24 @@ section.file.collapsed .file-header .whole { display: none; }
 .file.viewed.collapsed .file-header .path { color: var(--fg-muted); font-weight: 400; }
 .file-header .back { flex: none; font-size: 12px; padding: 0 8px; }
 
+/* Comments in the header: the count of comments on the file, and the
+   button for a comment on the file as a whole. (Base rules, so above the
+   container queries; the button loses its word with the language label.) */
+.file-header .cmt-count, .tree-row .cmt-count {
+  flex: none;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font: 600 11px/16px var(--sans);
+  text-align: center;
+  color: #fff;
+  background: var(--cmt-edge);
+}
+@media (prefers-color-scheme: dark) { .file-header .cmt-count, .tree-row .cmt-count { color: #0d1117; } }
+.file-header .cmt-file-btn { flex: none; font-size: 12px; padding: 0 8px; }
+.file-header .cmt-file-btn .icon { display: none; }
+section.file.collapsed .file-header .cmt-file-btn { display: none; }
+
 /* What a narrowing header gives up, in order: the language label; the
    directory, from its left end (by shrinking, above); a rename's old path;
    the word "Viewed"; the words on the whole-file button together with
@@ -243,6 +279,9 @@ section.file.collapsed .file-header .whole { display: none; }
    EVERY base rule for a property set in these queries must stand above
    them: a later rule of equal specificity would win over the query. */
 @container fh (max-width: 640px) {
+  .file-header .cmt-file-btn { padding: 0 6px; }
+  .file-header .cmt-file-btn .label { display: none; }
+  .file-header .cmt-file-btn .icon { display: inline; }
   .file-header .lang { display: none; }
   .file-header .changed-tag { display: none; }
 }
@@ -262,6 +301,7 @@ section.file.collapsed .file-header .whole { display: none; }
   .file-header .path .name { flex-shrink: 1; min-width: 3ch; }
 }
 @container fh (max-width: 300px) {
+  .file-header .cmt-file-btn { display: none; }
   .file-header .stats { display: none; }
 }
 .file-header .whole[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
@@ -432,6 +472,324 @@ button.close { border: 0; background: none; padding: 0 6px; font-size: 16px; lin
 button.close:hover { color: var(--fg); background: var(--bg-hover); }
 button.icon { padding: 2px 8px; min-width: 28px; }
 button.icon[aria-pressed="true"] { color: var(--accent); }
+
+/* ---- comments in a file (phase 3) ----
+   Everything here is scoped to section.file and prefixed cmt-: the cards
+   sit inside the diff table, among rules written for code cells. */
+
+/* The gutter is where a comment starts: click a number, or drag over a few. */
+section.file td.ln:not(.empty) { cursor: pointer; }
+section.file table.diff.split td.ln { position: relative; z-index: 1; }
+section.file td.ln::after { position: absolute; z-index: 3; }
+/* A line that has a comment under it: a dot in the number cell's padding. */
+section.file td.ln.cmt-mark::after {
+  content: "";
+  right: 1px;
+  top: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cmt-edge);
+}
+/* The "+" shown while the pointer is on a line. It has room of its own:
+   the number cells that carry it are 12px wider on the left, so it never
+   sits on a digit or on the +/− marker, however many digits there are. In
+   the unified table that is the second number cell (the click works out
+   which side the row belongs to); in split, each side's. Everything that
+   is pinned or sized by the gutter's width is moved along here. */
+section.file table.diff.unified td.ln.new,
+section.file table.diff.split td.ln {
+  padding-left: 20px;
+}
+section.file table.diff.unified td.ln.new { min-width: calc(var(--ln-digits, 3) * 1ch + 28px); }
+section.file table.diff.unified td.code::before { left: calc(2 * (var(--ln-digits, 3) * 1ch + 16px) + 12px); }
+section.file table.diff.plain td.code::before { left: calc(var(--ln-digits, 3) * 1ch + 28px); }
+section.file table.diff.split col.ln { width: calc(var(--ln-digits, 3) * 1ch + 28px); }
+section.file table.diff.unified tr.row:hover > td.ln.new::after,
+section.file table.diff.split td.ln:not(.empty):hover::after,
+section.file table.diff.split td.ln:not(.empty):has(+ td.code:hover)::after {
+  content: "+";
+  left: 2px;
+  right: auto;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font: 600 13px/16px var(--sans);
+  text-align: center;
+  color: #fff;
+  background: var(--accent);
+  cursor: pointer;
+}
+/* On the dark theme's light accent, dark text (as on the other accent
+   buttons): white would be about 2.5:1. */
+@media (prefers-color-scheme: dark) {
+  section.file table.diff.unified tr.row:hover > td.ln.new::after,
+  section.file table.diff.split td.ln:not(.empty):hover::after,
+  section.file table.diff.split td.ln:not(.empty):has(+ td.code:hover)::after,
+  section.file td.ln.cmt-sel { color: #0d1117; }
+}
+body.cmt-dragging { user-select: none; }
+/* Lines being dragged over, and lines a comment is about. */
+section.file td.ln.cmt-range { background: var(--cmt-ln); color: var(--fg); box-shadow: inset 3px 0 0 var(--cmt-edge); }
+section.file td.code.cmt-range { background-image: linear-gradient(var(--cmt-tint), var(--cmt-tint)); }
+section.file td.ln.cmt-sel { background: var(--accent); color: #fff; box-shadow: none; }
+@media (prefers-color-scheme: dark) { section.file td.ln.cmt-sel { color: #0d1117; } }
+
+section.file tr.cmt-row > td.cmt-cell {
+  height: auto;
+  padding: 0;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  font: 13px/1.4 var(--sans);
+  white-space: normal;
+}
+section.file table.diff.split td.cmt-cell.new { border-left: 1px solid var(--border); }
+/* The cards stay in view when an unwrapped table is scrolled sideways:
+   --cmt-max is the width of the file body (set by comments.js). */
+section.file .cmt-stack {
+  position: sticky;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(100%, var(--cmt-max, 100%));
+  max-width: 780px;
+  padding: 6px 10px 8px;
+}
+section.file .cmt-stack:empty { display: none; }
+section.file .cmt-filebox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+section.file .cmt-filebox > .cmt-card { max-width: 760px; }
+section.file .cmt-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--cmt-edge);
+  border-radius: 6px;
+  background: var(--bg);
+  font: 13px/1.4 var(--sans);
+  min-width: 0;
+}
+/* Scrolled into view clear of the file header stuck above (comments.js
+   does the same by measuring; this covers the browser's own scrolling). */
+section.file .cmt-card, section.file .cmt-filebox { scroll-margin-top: 48px; }
+section.file .cmt-card.cmt-outdated { border-left-color: var(--st-del); }
+section.file .cmt-card.cmt-flash { outline: 2px solid var(--accent); outline-offset: 1px; }
+section.file .cmt-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+section.file .cmt-head .cmt-where { flex: none; font-weight: 600; }
+section.file .cmt-head .cmt-tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+section.file .cmt-head .cmt-spacer { flex: 1 1 auto; }
+section.file .cmt-head button { border: 0; background: none; padding: 0 4px; font-size: 12px; color: var(--fg-muted); }
+section.file .cmt-head button:hover { color: var(--fg); background: var(--bg-hover); }
+section.file .cmt-head .cmt-del:hover { color: var(--st-del); }
+/* Comments are plain text: line breaks kept, nothing interpreted. */
+section.file .cmt-text { padding: 2px 10px 8px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+section.file .cmt-quote {
+  margin: 0 8px 6px;
+  padding: 4px 8px;
+  max-height: 11em;
+  overflow: auto;
+  font: 12px/var(--line) var(--mono);
+  white-space: pre;
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+section.file .cmt-input, #review-overall {
+  display: block;
+  width: 100%;
+  min-height: 60px;
+  resize: vertical;
+  font: 13px/1.4 var(--sans);
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+section.file .cmt-input { width: calc(100% - 16px); margin: 2px 8px 8px; }
+section.file .cmt-foot { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px; }
+section.file .cmt-hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--fg-muted); }
+section.file .cmt-lock { margin: 0 8px 6px; font-size: 12px; font-style: italic; color: var(--st-mod); }
+section.file .cmt-locked .cmt-input { background: var(--bg-subtle); color: var(--fg-muted); cursor: not-allowed; }
+section.file .cmt-error { margin: 0 8px 8px; font-size: 12px; color: var(--st-del); }
+
+/* ---- review drawer ---- */
+
+#review {
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+}
+#review .panel-head { padding: 3px 4px 3px 10px; }
+#review .review-title { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+#review-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px 10px 16px; }
+#review-body .inline-error { margin: 0 0 8px; }
+#review .review-label { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--fg-muted); }
+#review-saved { font-weight: 400; font-style: italic; margin-left: 6px; }
+#review-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+}
+#review-actions .danger { margin-left: auto; }
+#review .rv-group { margin-top: 12px; }
+#review .rv-title { margin: 0 0 4px; font-size: 12px; font-weight: 600; }
+/* A long path is cut at its left end; the file name stays. */
+#review .rv-file { font-family: var(--mono); direction: rtl; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#review .rv-note, #review .rv-empty { margin: 0 0 6px; font-size: 12px; color: var(--fg-muted); }
+#review .rv-empty { margin-top: 14px; line-height: 1.6; }
+#review .rv-item {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--cmt-edge);
+  border-radius: 6px;
+  cursor: pointer;
+}
+#review .rv-item:hover { background: var(--bg-hover); }
+#review .rv-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#review .rv-item.rv-draft { border-left-color: var(--fg-muted); border-style: dashed; }
+#review .rv-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#review .rv-where {
+  flex: 0 1 auto;
+  min-width: 0;
+  direction: rtl;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 12px/18px var(--mono);
+}
+#review .rv-line { flex-wrap: wrap; row-gap: 2px; }
+#review .rv-note-inline { flex: none; font-size: 11px; color: var(--fg-muted); white-space: nowrap; }
+#review .rv-line .tag { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex: 0 1 auto; }
+#review .rv-line .close { margin-left: auto; }
+#review .rv-code { font: 12px/18px var(--mono); color: var(--fg-muted); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+#review .rv-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+}
+
+/* The top bar's review button and its count of open comments. */
+#review-toggle { flex: none; display: flex; align-items: center; gap: 6px; }
+#review-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.review-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font: 600 11px/16px var(--sans);
+  text-align: center;
+  color: #fff;
+  background: var(--cmt-edge);
+}
+@media (prefers-color-scheme: dark) { .review-count { color: #0d1117; } }
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  z-index: 30;
+  max-width: min(520px, 90vw);
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--bg);
+  background: var(--fg);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .25);
+}
+.toast { display: flex; align-items: center; gap: 12px; }
+.toast .toast-action { border-color: currentColor; background: none; color: inherit; padding: 0 10px; font-weight: 600; }
+.toast .toast-action:hover { background: rgba(127, 127, 127, .3); }
+/* The app's own confirm / message dialog (toast.js). */
+/* `.overlay.x`, not `.x`: the generic .overlay rule (finder and help: near
+   the top, light scrim) stands later in this file and would win otherwise. */
+.overlay.dialog-overlay { z-index: 45; align-items: center; padding: 16px; }
+.dialog {
+  width: min(440px, 100%);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .3);
+}
+.dialog.wide { width: min(760px, 100%); }
+.dialog h2 { margin: 0; font-size: 15px; }
+.dialog .dialog-text { margin: 0; color: var(--fg-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dialog .dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.dialog .dialog-hint { margin-right: auto; font-size: 11px; color: var(--fg-muted); }
+/* The button Enter will press is always visibly the focused one, also when
+   the dialog was opened with the mouse (:focus-visible would stay quiet). */
+.dialog .dialog-foot button:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dialog .dialog-foot button.danger { border-color: var(--st-del); font-weight: 600; }
+/* On a dark page a light scrim hardly shows. */
+@media (prefers-color-scheme: dark) { .overlay.dialog-overlay { background: rgba(0, 0, 0, .65); } }
+.dialog .dialog-foot button { padding: 3px 14px; }
+.dialog .copy-text {
+  flex: 1 1 auto;
+  min-height: 40vh;
+  resize: none;
+  font: 12px/1.5 var(--mono);
+  color: var(--fg);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+}
+/* --wait: somebody is blocked until the review is finished. */
+.wait-note { flex: none; font-size: 12px; font-style: italic; color: var(--fg-muted); white-space: nowrap; }
+.wait-note::before { content: "●"; font-style: normal; color: var(--st-add); margin-right: 5px; }
+#review-toggle.primary[aria-pressed="true"] { color: #fff; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--accent); }
+#review-toggle.primary .review-count { background: #fff; color: var(--accent); }
+@media (prefers-color-scheme: dark) {
+  #review-toggle.primary[aria-pressed="true"] { color: #0d1117; }
+  #review-toggle.primary .review-count { background: #0d1117; color: var(--accent); }
+}
+.overlay.review-sent { z-index: 40; align-items: center; padding: 16px; background: rgba(0, 0, 0, .55); }
+@media (prefers-color-scheme: dark) { .overlay.review-sent { background: rgba(0, 0, 0, .7); } }
+.review-sent-box {
+  max-width: 480px;
+  padding: 22px 26px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .3);
+}
+.review-sent-box h2 { margin: 0 0 8px; font-size: 17px; }
+.review-sent-box p { margin: 0; color: var(--fg-muted); }
+.review-sent-actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
 /* ---- sidebar ---- */
 
@@ -632,6 +990,7 @@ body.resizing { user-select: none; cursor: col-resize; }
 .tree-row.viewed .badge { opacity: .75; }
 .tree-row .counts { flex: none; display: flex; gap: 4px; font: 11px var(--mono); }
 .tree-row .badge { width: 16px; height: 16px; font-size: 10px; line-height: 16px; }
+.tree-row .cmt-count { min-width: 16px; padding: 0 4px; font-size: 10px; line-height: 14px; }
 
 /* ---- overlays: finder and help ---- */
 
@@ -736,7 +1095,7 @@ button.help-hint:hover { color: var(--fg); background: var(--bg-hover); }
   position: fixed;
   right: 20px;
   bottom: 36px;
-  z-index: 10;
+  z-index: 16; /* above the review drawer, which floats over the diff when narrow */
   display: flex;
   align-items: center;
   gap: 10px;
@@ -748,6 +1107,8 @@ button.help-hint:hover { color: var(--fg); background: var(--bg-hover); }
   box-shadow: 0 4px 14px rgba(0, 0, 0, .2);
 }
 .pill button { border-radius: 999px; border-color: var(--accent); color: var(--accent); padding: 1px 12px; }
+/* Clear of the review drawer's buttons when it is open. */
+body:has(#review:not([hidden])) .pill { right: 360px; }
 
 /* ---- narrow windows ---- */
 
@@ -758,12 +1119,24 @@ button.help-hint:hover { color: var(--fg); background: var(--bg-hover); }
 @media (max-width: 900px) {
   .brand { display: none; }
   .selection .meta { display: none; }
+  .wait-note { display: none; } /* the button's tooltip still says it */
+  /* No room for a fourth column: the drawer lies over the diff instead. */
+  #review {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 15;
+    width: min(340px, 92vw);
+    box-shadow: -6px 0 18px rgba(0, 0, 0, .2);
+  }
+  body:has(#review:not([hidden])) .pill { right: 20px; bottom: 96px; }
 }
 @media (max-width: 700px) {
   #topbar { gap: 8px; padding: 6px 8px; }
   .totals, #wrap-label { display: none; }
   .controls { gap: 6px; }
-  .seg button, #reload { padding: 2px 7px; }
+  .seg button, #reload, #review-toggle { padding: 2px 7px; }
   #main { padding-left: 6px; padding-right: 6px; }
 }
 @media (max-width: 480px) {

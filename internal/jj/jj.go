@@ -125,6 +125,23 @@ func (r *Repo) Diff(ctx context.Context, revset string, opts DiffOptions) ([]byt
 	return r.read(ctx, args...)
 }
 
+// DiffBetween returns the git-format diff from one revision's tree to
+// another's (`jj diff --from --to`): how the files at `from` became the
+// files at `to`, whatever lies between them in history.
+func (r *Repo) DiffBetween(ctx context.Context, from, to string, opts DiffOptions) ([]byte, error) {
+	args := []string{"diff", "--git", "--from=" + from, "--to=" + to}
+	if opts.Context >= 0 {
+		args = append(args, "--context="+strconv.Itoa(opts.Context))
+	}
+	if len(opts.Paths) > 0 {
+		args = append(args, "--")
+		for _, p := range opts.Paths {
+			args = append(args, fileset(p))
+		}
+	}
+	return r.read(ctx, args...)
+}
+
 // FileShow returns the content of the file at path in rev. A path that is
 // not a file there (missing, or a directory) is an *Error saying so.
 func (r *Repo) FileShow(ctx context.Context, rev, path string) ([]byte, error) {

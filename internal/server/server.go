@@ -8,9 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"diffview/internal/comments"
 	"diffview/internal/highlight"
 	"diffview/internal/jj"
 	"diffview/web"
@@ -28,6 +31,13 @@ type Options struct {
 	// (read-only) while a page is listening, to notice uncommitted edits;
 	// negative turns the scan off.
 	ScanInterval time.Duration
+	// Wait: diffview runs as `diffview --wait`. "Finish review" then hands
+	// the review's markdown to OnFinish (once) and the server stops taking
+	// changes; the caller prints it and shuts down.
+	// archive is the path of the archived review's .json ("" if the
+	// review was empty); its .md sits beside it.
+	Wait     bool
+	OnFinish func(markdown, archive string)
 }
 
 const (
@@ -41,6 +51,22 @@ type Server struct {
 	// each page passes the one it is showing.
 	from, to string
 	watch    *watcher
+
+	// The review being written: .jj/diffview/comments.json of the workspace.
+	store *comments.Store
+	hub   hub
+	// --wait: done is closed when the review has been handed over.
+	// What comments.json looked like after this server's last write; see
+	// checkStore.
+	stampMu sync.Mutex
+	stamp   string
+	// Line maps between commits, for placing comments (placement.go).
+	places     placeCache
+	wait       bool
+	onFinish   func(markdown, archive string)
+	done       chan struct{}
+	finishOnce sync.Once
+	handOver   sync.Once
 }
 
 // New returns the handler for everything diffview serves.
@@ -55,8 +81,15 @@ func build(repo *jj.Repo, opts Options) *Server {
 	if opts.ScanInterval == 0 {
 		opts.ScanInterval = DefaultScanInterval
 	}
-	s := &Server{repo: repo, from: opts.From, to: opts.To}
+	s := &Server{repo: repo, from: opts.From, to: opts.To, wait: opts.Wait, onFinish: opts.OnFinish, done: make(chan struct{})}
 	s.watch = newWatcher(repo, opts.PollInterval, opts.ScanInterval)
+	if repo != nil {
+		// The workspace's own .jj: with several workspaces, each has its
+		// own review. jj never snapshots anything under .jj.
+		s.store = comments.Open(filepath.Join(repo.Root, ".jj"))
+		s.stamp = s.store.Stamp()
+		s.watch.onPoll = s.checkStore
+	}
 	return s
 }
 
@@ -69,6 +102,16 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/tree", s.handleTree)
 	mux.HandleFunc("POST /api/refresh", s.handleRefresh)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
+	mux.HandleFunc("GET /api/comments", s.review(s.handleComments))
+	mux.HandleFunc("POST /api/comments", s.review(s.handleCommentCreate))
+	mux.HandleFunc("PUT /api/comments/{id}", s.review(s.handleCommentUpdate))
+	mux.HandleFunc("DELETE /api/comments/{id}", s.review(s.handleCommentDelete))
+	mux.HandleFunc("POST /api/comments/{id}/restore", s.review(s.handleCommentRestore))
+	mux.HandleFunc("GET /api/review", s.review(s.handleReviewGet))
+	mux.HandleFunc("PUT /api/review", s.review(s.handleReviewPut))
+	mux.HandleFunc("GET /api/review/export", s.review(s.handleReviewExport))
+	mux.HandleFunc("POST /api/review/finish", s.review(s.handleReviewFinish))
+	mux.HandleFunc("POST /api/review/discard", s.review(s.handleReviewDiscard))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such endpoint")
 	})
@@ -79,6 +122,18 @@ func (s *Server) handler() http.Handler {
 	})
 	mux.Handle("/", http.FileServerFS(web.FS))
 	return localOnly(headers(mux))
+}
+
+// review wraps the comment routes: they need the store, which exists only
+// with a repository (a server built without one serves the static files).
+func (s *Server) review(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.store == nil {
+			writeError(w, http.StatusInternalServerError, "no repository")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // localOnly rejects requests whose Host (or Origin, when a browser sends one)

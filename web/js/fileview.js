@@ -1,7 +1,8 @@
 // One changed file: sticky header, lazily loaded body, unified or split
 // table, and the bars that expand collapsed unchanged lines.
 import { h } from './dom.js';
-import { initialGaps, expandGap, segments, splitPairs, changePairs, changeBlocks, gapContaining, STEP, MIN_GAP } from './collapse.js';
+import { htmlText } from './anchor.js';
+import { initialGaps, expandGap, segments, splitPairs, changePairs, changeBlocks, gapContaining, uncover, STEP, MIN_GAP } from './collapse.js';
 import { withKey } from './help.js';
 import { markPair } from './intraline.js';
 
@@ -21,8 +22,11 @@ const REVEAL = 20;
 //   restore            getState() of the view this one replaces after a
 //                      reload: collapsed always carries over, expansions
 //                      only if the file's diff (sig) is unchanged
+//   comments           the comments controller (comments.js), or null: the
+//                      file attaches itself as a host and comments are drawn
+//                      into its table
 // The returned object is the file's API for navigation; see the bottom.
-export function createFileView(info, { fetchRows, getView, viewed = false, changedSinceViewed = false, onViewed = () => {}, onStale = () => {}, restore = null }) {
+export function createFileView(info, { fetchRows, getView, viewed = false, changedSinceViewed = false, onViewed = () => {}, onStale = () => {}, restore = null, comments = null }) {
   const state = {
     data: null, // /api/diff/file response once loaded
     types: [], // row types, the input to the collapse helpers
@@ -34,6 +38,8 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     lastNew: -1,
     mixedEol: false, // some lines end in CRLF and some do not
     stale: false, // the rows are of another diff than the list's entry (sig)
+    index: { old: new Map(), new: new Map() }, // line number -> row index, per side
+    text: { old: null, new: null }, // each side's lines as text, made on demand
     loading: null,
   };
 
@@ -67,7 +73,79 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
   const body = h('div', { class: 'file-body' });
   const el = h('section', { class: 'file', dataset: { path: info.path, status: info.status } }, header, body);
 
+  // The file's part in the review (see comments.js for the contract).
+  const layer = comments && comments.attach({
+    el,
+    header,
+    body,
+    path: info.path,
+    sig: info.sig,
+    plain: false,
+    loaded: () => Boolean(state.data),
+    lines: sideText,
+    trFor: (side, line) => {
+      const row = state.index[side].get(line);
+      if (row === undefined) return null;
+      const cell = state.cells.get(`${row}:${side}`) || state.cells.get(`${row}:${side === 'old' ? 'new' : 'old'}`);
+      return cell ? cell.closest('tr') : null;
+    },
+    toNew: (oldLine) => {
+      const row = state.data && state.data.rows[state.index.old.get(oldLine)];
+      return row && row.type === 'eq' ? row.newNo : 0;
+    },
+    split: () => layout() === 'split',
+    refresh: () => {
+      if (!state.data) layer.decorate();
+      else if (uncoverComments()) keepPosition(render);
+      else layer.decorate();
+    },
+    reveal: () => setCollapsed(false),
+  });
+  if (layer) {
+    header.querySelector('.stats').after(layer.count);
+    header.querySelector('.actions').prepend(layer.button);
+  }
+
   showPlaceholder('Loading…');
+
+  // sideText is one side of the file as plain text, a string per line —
+  // what a comment quotes and is later found again by.
+  function sideText(side) {
+    if (!state.data) return [];
+    if (!state.text[side]) {
+      const out = [];
+      for (const row of state.data.rows) {
+        if (side === 'old' ? row.oldNo : row.newNo) out.push(htmlText(side === 'old' ? row.oldHtml ?? row.newHtml : row.newHtml));
+      }
+      state.text[side] = out;
+    }
+    return state.text[side];
+  }
+
+  // uncoverComments opens the collapsed runs that hide a commented line (or
+  // an open editor): a comment must never sit unseen behind an expand bar.
+  // True if anything had to be opened.
+  function uncoverComments() {
+    if (!layer || !state.data || state.whole) return false;
+    let opened = false;
+    for (const need of layer.required()) {
+      const first = state.index[need.side].get(need.line);
+      const last = state.index[need.side].get(need.endLine);
+      if (first === undefined || last === undefined) continue;
+      // Only what is actually hidden is opened: an editor on a line that
+      // is on screen must not make more code appear around it (and move
+      // the line the reader just clicked).
+      let hidden = false;
+      for (let i = first; i <= last && !hidden; i++) hidden = Boolean(gapContaining(state.gaps, i));
+      if (!hidden) continue;
+      const gaps = uncover(state.gaps, first, last + 1);
+      if (gaps !== state.gaps) {
+        state.gaps = gaps;
+        opened = true;
+      }
+    }
+    return opened;
+  }
 
   function showPlaceholder(text) {
     // Reserve roughly the height the diff will need so the page does not
@@ -340,8 +418,11 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
       else if (notes.length === 0) notes.push('No content changes.');
     }
     const children = notes.map((n) => h('div', { class: 'note' }, n));
+    uncoverComments();
     if (data.rows.length > 0) children.push(buildTable());
+    if (layer) layer.hold();
     body.replaceChildren(...children);
+    if (layer) layer.decorate();
   }
 
   // scanLineEndings finds each side's last line and whether the file mixes
@@ -350,8 +431,14 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     let cr = 0;
     let lf = 0;
     data.rows.forEach((row, i) => {
-      if (row.oldNo) state.lastOld = i;
-      if (row.newNo) state.lastNew = i;
+      if (row.oldNo) {
+        state.lastOld = i;
+        state.index.old.set(row.oldNo, i);
+      }
+      if (row.newNo) {
+        state.lastNew = i;
+        state.index.new.set(row.newNo, i);
+      }
     });
     data.rows.forEach((row, i) => {
       if (row.oldNo && !(data.oldNoEol && i === state.lastOld)) row.oldCr ? cr++ : lf++;
@@ -474,12 +561,17 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     const restRow = rest ? [gapRow(rest)] : [];
     if (rest && reveal.start === gap.start) tr.replaceWith(...revealed, ...restRow);
     else tr.replaceWith(...restRow, ...revealed);
+    // Comments on the lines that just appeared need drawing.
+    if (layer) layer.decorate();
   }
 
   setViewed(viewed);
   // A file that changed since it was viewed has something new to show, so
   // it opens even if it was collapsed before the reload.
   if (!changedSinceViewed && (restore ? restore.collapsed : viewed)) setCollapsed(true);
+  // The header's comment count and whole-file comments do not wait for the
+  // rows to load.
+  if (layer) layer.decorate();
 
   return {
     el,

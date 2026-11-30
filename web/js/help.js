@@ -32,7 +32,7 @@ export function initKeys(actions, { blocked = () => false } = {}) {
   const box = h('div', { class: 'help', role: 'dialog', 'aria-label': 'Keyboard shortcuts' },
     h('div', { class: 'help-head' }, h('h2', {}, 'Keyboard shortcuts'), closeBtn),
     table,
-    h('p', { class: 'help-note' }, 'In the change list, click selects one change and shift-click extends to a range; older immutable changes are under "Immutable history" at its end. Shortcuts are off while typing in a box.'),
+    h('p', { class: 'help-note' }, 'In the change list, click selects one change and shift-click extends to a range; older immutable changes are under "Immutable history" at its end. To comment, click a line number (drag or shift-click for several lines); in the editor Ctrl+Enter saves and Esc cancels. Shortcuts are off while typing in a box.'),
     h('label', { class: 'check' }, showHints, ' Show the shortcut hints along the bottom'));
   const overlay = h('div', { class: 'overlay', hidden: true }, box);
   document.body.append(overlay);

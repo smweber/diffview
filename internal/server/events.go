@@ -52,6 +52,9 @@ type repoState struct {
 type watcher struct {
 	repo       *jj.Repo
 	poll, scan time.Duration
+	// onPoll, if set, runs on every poll: other things worth watching
+	// while a page is listening (the comments file).
+	onPoll func()
 
 	mu      sync.Mutex
 	subs    map[chan repoState]struct{}
@@ -149,6 +152,9 @@ func (w *watcher) loop() {
 		}
 		next := w.last
 		w.mu.Unlock()
+		if w.onPoll != nil {
+			w.onPoll()
+		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), jj.Timeout)
 		id, err := w.repo.OpID(ctx)
@@ -186,6 +192,7 @@ func (w *watcher) loop() {
 //
 //	event: hello   data: {"opId": "...", "wc": "..."}   once, on connect
 //	event: change  data: {"opId": "...", "wc": "..."}   whenever either moves
+//	event: comments  data: {"finished": bool}           the review was edited
 //
 // The page compares both with what /api/refresh returned when it loaded.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +208,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	ch, cancel := s.watch.subscribe(current)
 	defer cancel()
+	notes, cancelNotes := s.hub.subscribe()
+	defer cancelNotes()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
@@ -216,8 +225,24 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.done:
+			// A --wait review was handed over: the process is about to
+			// exit, and an open stream would hold up its shutdown. What is
+			// already queued — the "finished" note — still goes out.
+			for {
+				select {
+				case msg := <-notes:
+					fmt.Fprint(w, commentsEvent(msg))
+				default:
+					flusher.Flush()
+					return
+				}
+			}
 		case st := <-ch:
 			send("change", st)
+		case msg := <-notes:
+			fmt.Fprint(w, commentsEvent(msg))
+			flusher.Flush()
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()

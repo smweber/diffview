@@ -1,8 +1,9 @@
 // Wires the page together: which selection is shown, the URL, reloading,
 // and the shortcuts. The parts live in their own modules.
-import { api } from './api.js';
+import { api, serverEvents } from './api.js';
 import { changeIdEl, createChangesPanel } from './changes.js';
 import { createCodeView } from './codeview.js';
+import { createComments } from './comments.js';
 import { createDiffPane } from './diffpane.js';
 import { h } from './dom.js';
 import { watchRepo } from './events.js';
@@ -12,8 +13,10 @@ import { sameSelection } from './hash.js';
 import { initKeys, withKey } from './help.js';
 import { prefs } from './prefs.js';
 import { rangeBetween, selectionOf, step } from './range.js';
+import { createReviewPanel } from './reviewpanel.js';
 import { createRouter } from './router.js';
 import { initSidebar } from './sidebar.js';
+import { showText, toast } from './toast.js';
 import { createTreePanel } from './treeview.js';
 import { setViewed, viewedState } from './viewed.js';
 
@@ -62,7 +65,22 @@ const changes = createChangesPanel({
     writeRoute(false);
   },
 });
+// The review: comments drawn into the files, and the drawer listing them.
+const comments = createComments({
+  onChange: () => {
+    review.render();
+    tree.refresh();
+  },
+});
+const review = createReviewPanel({
+  comments,
+  fileOrder: () => (state.diff ? state.diff.files.map((f) => f.path) : []),
+  onJump: jumpToComment,
+  onJumpDraft: jumpToDraft,
+  serverGone: () => serverGone,
+});
 const pane = createDiffPane({
+  comments,
   getView: () => view,
   // By commit id, not change id: the rows must be those of the commits the
   // file list was made from, even if the change was rewritten since.
@@ -83,8 +101,9 @@ const tree = createTreePanel({
   onOpen: openPath,
   loadAllFiles: allFiles,
   isViewed: (path) => pane.view(path)?.isViewed() ?? false,
+  commentCount: (path) => comments.countFor(path),
 });
-const code = createCodeView({ onBack: () => closeFile({ push: true }) });
+const code = createCodeView({ onBack: () => closeFile({ push: true }), comments });
 const finder = createFinder({
   loadItems: async () => {
     const changed = new Map(state.diff.files.map((f) => [f.path, f]));
@@ -97,8 +116,8 @@ const keys = initKeys(
   {
     nextFile: () => pane.stepFile(1),
     prevFile: () => pane.stepFile(-1),
-    nextHunk: () => pane.stepHunk(1),
-    prevHunk: () => pane.stepHunk(-1),
+    nextHunk: () => stepHunk(1),
+    prevHunk: () => stepHunk(-1),
     olderChange: () => stepChange(-1),
     newerChange: () => stepChange(1),
     finder: () => state.diff && finder.open(),
@@ -111,6 +130,8 @@ const keys = initKeys(
       if (v) v.setCollapsed(!v.isCollapsed());
     },
     expand: () => pane.current()?.toggleWhole(),
+    comment: startComment,
+    review: review.toggle,
     unified: () => setView('unified'),
     split: () => setView('split'),
     wrap: () => view !== 'split' && setWrap(!wrapBox.checked),
@@ -121,7 +142,7 @@ const keys = initKeys(
       else hideNotice();
     },
   },
-  { blocked: () => finder.isOpen() },
+  { blocked: () => finder.isOpen() || comments.review.finished || serverGone },
 );
 
 // ---- view preferences ----
@@ -177,6 +198,129 @@ function markViewed(fileView, viewed) {
   fileView.setViewed(viewed);
   fileView.setCollapsed(viewed);
   tree.refresh();
+}
+
+// ---- comments ----
+
+// stepHunk is n / p; afterwards the URL names the change block gone to
+// (its first line), as it names the top line after scrolling.
+async function stepHunk(dir) {
+  await pane.stepHunk(dir);
+  const at = pane.focusedLine({ first: true });
+  if (!at || state.open) return;
+  pinRoute({ file: at.path, side: at.side, line: at.line });
+}
+
+// pinRoute writes a position into the URL (replacing the entry) and keeps
+// the scrolling that led there from rewriting it a moment later.
+function pinRoute(position) {
+  clearTimeout(routeTimer);
+  routeTimer = null;
+  router.replace({ ...currentRoute(), ...position });
+  settling++;
+  setTimeout(() => settling--, 400);
+}
+
+// The server stopped answering: diffview has exited (a --wait review was
+// finished from another tab while this one was hidden, or it was stopped).
+// Nothing in the page works without it, so say that, once, instead of a
+// "Failed to fetch" under every button.
+let serverGone = false;
+function showGone() {
+  if (serverGone || comments.review.finished) return;
+  serverGone = true;
+  // Behind the notice nothing may go on claiming that an agent is waiting
+  // or offer to send, save or delete anything.
+  comments.setGone(true);
+  const retry = h('button', { type: 'button', class: 'primary' }, 'Try again');
+  const waited = Boolean(comments.review.wait);
+  const overlay = h('div', { class: 'overlay review-sent', role: 'alertdialog', 'aria-label': 'diffview is not running' },
+    h('div', { class: 'review-sent-box' },
+      h('h2', {}, waited ? 'diffview has exited' : 'diffview is not running'),
+      h('p', {}, waited
+        ? 'This review was finished (from another tab), or diffview was stopped. You can close this tab. If diffview was started again on the same address, try again.'
+        : 'The server behind this page does not answer: it was stopped. Start diffview again in the same repository, then try again. Saved comments are on disk; text still in an open editor is kept by this browser.'),
+      h('div', { class: 'review-sent-actions' }, retry)));
+  retry.addEventListener('click', async () => {
+    retry.disabled = true;
+    try {
+      await api.review();
+      location.reload(); // it is back: start from a clean slate
+    } catch {
+      retry.disabled = false;
+    }
+  });
+  document.body.append(overlay);
+  retry.focus();
+}
+serverEvents.gone = showGone;
+serverEvents.finished = () => comments.markFinished();
+// A hidden tab holds no event stream: on coming back, ask.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !serverGone) comments.check();
+});
+
+// startComment is `c`: on the line under the pointer, else on the last
+// line of the change block n/p last went to.
+function startComment() {
+  if (!state.diff || comments.commentAtPointer()) return;
+  const at = state.open ? null : pane.focusedLine();
+  if (at && comments.commentAt(at.path, at.side, at.line)) return;
+  toast('Point at a line and press c, or click its line number, to comment');
+}
+
+// jumpToComment shows a comment where it sits: in another selection if it
+// was made there, in the diff, or — for a file the selection does not
+// change — in the code view.
+async function jumpToComment({ comment, placement }) {
+  let c = comment;
+  let p = placement;
+  if (p.status === 'elsewhere') {
+    if (!(await select({ from: c.from, to: c.to }, { push: true }))) return;
+    // Where it is in that selection is the server's to say.
+    await comments.settled();
+    c = comments.find(c.id);
+    if (!c) return;
+    p = comments.placementOf(c);
+    // The change it was made on is gone (select fell back to @).
+    if (p.status === 'elsewhere' || p.status === 'pending') return;
+  }
+  const path = p.path || c.path;
+  if (state.diff.files.some((f) => f.path === path)) {
+    const wasOpen = Boolean(state.open);
+    if (wasOpen) flushRoute();
+    closeFile();
+    // Leave a few lines of the code above the comment in view.
+    await pane.goTo({ path, side: c.side, line: p.line || null, offset: 3 * 20 });
+    if (wasOpen) router.push(currentRoute());
+  } else if (c.side !== 'old') {
+    await openFile(path, { push: state.open !== path, line: p.line ? Math.max(1, p.line - 3) : null });
+  } else {
+    toast('This comment is on lines that are not part of the selection shown');
+    return;
+  }
+  updateCurrent();
+  comments.flash(c.id);
+  // The link names the comment's own line, not whatever row ended up at
+  // the top of the pane; the scrolling just done must not rewrite it.
+  if (p.line) pinRoute({ ...(state.open ? {} : { file: path }), side: c.side, line: p.line });
+}
+
+// jumpToDraft goes to an unsaved draft that is not on screen: to the
+// selection it was written in. If its code is not there any more (the
+// change was rewritten and the lines cannot be found), the text is at
+// least shown, to be copied into a new comment.
+async function jumpToDraft(draft) {
+  if (draft.from && draft.to && (!state.sel || draft.from !== state.sel.from || draft.to !== state.sel.to)) {
+    await select({ from: draft.from, to: draft.to }, { push: true });
+  }
+  if (draft.path && state.diff && state.diff.files.some((f) => f.path === draft.path)) {
+    closeFile();
+    await pane.goTo({ path: draft.path });
+    await pane.view(draft.path)?.load();
+  }
+  if (comments.showDraft(draft.key)) return;
+  await showText('Unsaved comment', draft.text, 'The code this draft was written on is not shown any more (the change was rewritten, or is gone). Copy the text into a new comment, then discard the draft.');
 }
 
 // ---- top bar ----
@@ -288,6 +432,8 @@ async function select(sel, opts = {}) {
     state.sel = selectionOf(diff.changes);
     state.diff = diff;
     state.stale = false;
+    // Before the file views are made: they draw their comments as they load.
+    comments.setContext(diff, state.sel);
     const ids = diff.changes.map(changeRef);
     if (state.sel.from === state.sel.to || !ids.includes(state.anchorId)) state.anchorId = state.sel.from;
 
@@ -310,6 +456,7 @@ async function select(sel, opts = {}) {
     if (mine !== selectSeq) return false;
     router[push ? 'push' : 'replace'](currentRoute());
     updateCurrent();
+    review.render();
     return true;
   } finally {
     settling--;
@@ -534,6 +681,9 @@ async function start() {
   // Snapshot before anything is read, or the list and the diff could show
   // the working copy as it was before the last edits.
   await snapshot();
+  // Not awaited: the comments are drawn into whatever is on screen when
+  // they arrive.
+  comments.reload();
   logRevset = route.log || '';
   const listed = changes.load(logRevset).then(async (ok) => {
     if (ok || !route.log) return;
@@ -549,7 +699,11 @@ async function start() {
   await listed;
   writeRoute(false); // in case the revset from the link was dropped
   if (state.diff) changes.setSelected(state.diff.changes.map(changeRef));
-  watchRepo(onRepoState);
+  watchRepo(onRepoState, ({ finished }) => {
+    // The review changed in another tab, or was handed over from one.
+    if (finished) comments.markFinished();
+    else comments.reload();
+  });
 }
 
 start();

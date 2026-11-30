@@ -1,12 +1,15 @@
 // The plain code view: one unchanged file at a revision, highlighted, with
 // line numbers. It uses the diff view's markup (section.file, table.diff)
 // so rows are addressable and styled the same way.
+import { htmlText } from './anchor.js';
 import { api } from './api.js';
 import { h } from './dom.js';
 import { withKey } from './help.js';
 
-// createCodeView manages #codeview. onBack() is called by "Back to diff".
-export function createCodeView({ onBack }) {
+// createCodeView manages #codeview. onBack() is called by "Back to diff";
+// comments is the comments controller (comments.js), which the view joins
+// as a host so that lines of unchanged files can be commented on too.
+export function createCodeView({ onBack, comments = null }) {
   const root = document.getElementById('codeview');
   let shown = null; // {rev, path}
   let seq = 0;
@@ -27,8 +30,26 @@ export function createCodeView({ onBack }) {
       langEl,
       h('span', { class: 'spacer' }));
     const body = h('div', { class: 'file-body' }, h('div', { class: 'placeholder' }, 'Loading…'));
-    root.replaceChildren(h('section', { class: 'file plain', dataset: { path } }, header, body));
+    const section = h('section', { class: 'file plain', dataset: { path } }, header, body);
+    root.replaceChildren(section);
     root.hidden = false;
+    let lines = null; // the file's text once loaded
+    const layer = comments && comments.attach({
+      el: section,
+      header,
+      body,
+      path,
+      sig: '',
+      plain: true,
+      loaded: () => lines !== null,
+      lines: () => lines || [],
+      trFor: (side, line) => (side === 'new' && lines !== null ? rowAt(line) : null),
+      toNew: () => 0,
+      split: () => false,
+      refresh: () => layer.decorate(),
+      reveal: () => {},
+    });
+    if (layer) header.append(layer.count, h('span', { class: 'actions' }, layer.button));
     try {
       const data = await api.file(rev, path);
       if (mine !== seq) return false;
@@ -37,6 +58,8 @@ export function createCodeView({ onBack }) {
       if (data.binary) body.replaceChildren(h('div', { class: 'note' }, 'Binary file not shown.'));
       else if (data.lines.length === 0) body.replaceChildren(h('div', { class: 'note' }, 'Empty file.'));
       else body.replaceChildren(table(data));
+      lines = data.binary ? [] : data.lines.map(htmlText);
+      if (layer) layer.decorate();
       return true;
     } catch (err) {
       if (mine !== seq) return false;

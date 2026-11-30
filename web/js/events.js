@@ -8,7 +8,11 @@
 // connections per host, so background tabs each keeping one would starve
 // the tab in front. Coming back reconnects, and the hello says where the
 // repo is now.
-export function watchRepo(onState) {
+//
+// onComments({finished}) is called when the review changed on the server
+// (a comment saved in another tab), and on every (re)connect, since changes
+// made while this tab was hidden were not heard.
+export function watchRepo(onState, onComments = () => {}) {
   if (typeof EventSource === 'undefined') return;
   let source = null;
   const handle = (ev) => {
@@ -24,6 +28,16 @@ export function watchRepo(onState) {
     source = new EventSource('/api/events');
     source.addEventListener('hello', handle);
     source.addEventListener('change', handle);
+    source.addEventListener('hello', () => onComments({ finished: false }));
+    source.addEventListener('comments', (ev) => {
+      let note = {};
+      try {
+        note = JSON.parse(ev.data) || {};
+      } catch {
+        // an empty note still means "look again"
+      }
+      onComments({ finished: Boolean(note.finished) });
+    });
   };
   const close = () => {
     if (source) source.close();

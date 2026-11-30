@@ -7,83 +7,183 @@ import (
 	"flag"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
+	"diffview/internal/comments"
 	"diffview/internal/jj"
 	"diffview/internal/server"
 )
 
-const usage = `usage: diffview [flags] [revset...]
+// help is everything `diffview --help` prints. It is written for someone —
+// or a coding agent — who has never seen diffview and should not have to
+// experiment: one screen, 80 columns (TestHelpFitsOneScreen pins both).
+const help = `diffview - review jj (Jujutsu) diffs in a local web page, with line comments
+Run it inside a jj workspace. Arguments are jj revsets, not git refs.
 
-Opens a web view of the diff of the given changes (default: @). Several
-revsets are combined and must form one contiguous range. This is only the
-initial selection: the page's change list can select any other change or range.
+usage: diffview [flags] [revset...]
+  diffview                 the working-copy change (@)
+  diffview @-              one change
+  diffview 'trunk()..@'    a range as one diff (must be contiguous)
+  diffview --wait @        show @, wait for the review, print it
+  diffview --no-open @-    print the URL only
 
 flags:
+  --wait               block until "Finish review", print the review, exit 0
+  --port N             port on 127.0.0.1 (default: a stable one per repo)
+  --no-open            do not open a browser
+  --scan-interval D    how often to look for uncommitted edits (2s; 0 = off)
+
+For coding agents:
+  --wait blocks until the human clicks "Finish review", then prints their
+  review as markdown on stdout and exits 0; the URL and all logs go to stderr.
+  Run it in the foreground with no (or a very long) timeout, then act on it.
+  Without --wait the server runs until interrupted: to only show a diff,
+  start it in the background and tell the human the URL it prints.
+
+Opens a browser via open/xdg-open and always prints the URL. Never rewrites
+history or edits files; review comments are stored under .jj/diffview/.
 `
 
+// Exit codes.
+const (
+	exitOK          = 0
+	exitError       = 1
+	exitUsage       = 2
+	exitInterrupted = 130 // 128 + SIGINT, as a shell reports it
+)
+
 func main() {
-	err := run(os.Args[1:])
-	if err == nil || errors.Is(err, flag.ErrHelp) {
-		return
-	}
-	fmt.Fprintln(os.Stderr, "diffview:", err)
-	os.Exit(1)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string) error {
+// run is main with its streams passed in. With --wait, stdout carries the
+// finished review and nothing else.
+func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("diffview", flag.ContinueOnError)
-	port := fs.Int("port", 0, "port to listen on (default: one derived from the repo path, or any free port if that is taken)")
-	noOpen := fs.Bool("no-open", false, "do not open the browser")
-	scan := fs.Duration("scan-interval", server.DefaultScanInterval,
-		"how often to check tracked files for uncommitted edits while a page is open; read-only (0 = never)")
-	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), usage)
-		fs.PrintDefaults()
-	}
+	fs.SetOutput(io.Discard) // errors and help are printed here, our way
+	port := fs.Int("port", 0, "")
+	noOpen := fs.Bool("no-open", false, "")
+	wait := fs.Bool("wait", false, "")
+	scan := fs.Duration("scan-interval", server.DefaultScanInterval, "")
 	revsets, err := parseArgs(fs, args)
-	if err != nil {
-		return err
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(stdout, help)
+		return exitOK
+	} else if err != nil {
+		// The flag package words it for single-dash flags.
+		msg := strings.Replace(err.Error(), "flag provided but not defined: -", "unknown flag: --", 1)
+		fmt.Fprintf(stderr, "diffview: %s\nsee diffview --help\n", msg)
+		return exitUsage
 	}
 	if len(revsets) == 0 {
 		revsets = []string{"@"}
 	}
+	fail := func(err error) int {
+		fmt.Fprintln(stderr, "diffview:", err)
+		return exitError
+	}
 
 	repo, err := jj.Open(".")
 	if errors.Is(err, jj.ErrNotRepo) {
-		return errors.New("not inside a jj repository; run diffview from a jj workspace")
+		return fail(errors.New("not inside a jj repository; run diffview from a jj workspace (see diffview --help)"))
 	} else if err != nil {
-		return err
+		return fail(err)
 	}
 	ctx := context.Background()
 	// A failed snapshot (say, a stale working copy) only means uncommitted
 	// edits may be missing; the committed changes can still be reviewed.
 	if err := repo.Snapshot(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "diffview: warning: could not snapshot the working copy: %v\n", err)
+		fmt.Fprintf(stderr, "diffview: warning: could not snapshot the working copy: %v\n", err)
 	}
 	from, to, err := repo.Resolve(ctx, revsets)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 
-	ln, err := listen(*port, repo.Root)
+	ln, err := listen(*port, repo.Root, stderr)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	url := fmt.Sprintf("http://%s/", ln.Addr())
-	fmt.Println(url)
-	if !*noOpen {
-		openBrowser(url)
+	if *wait {
+		// stdout belongs to the review; whoever reads it must not have to
+		// tell a URL from feedback.
+		fmt.Fprintln(stderr, url)
+		fmt.Fprintln(stderr, "diffview: waiting for the review; click \"Finish review\" in the page to send it")
+	} else {
+		fmt.Fprintln(stdout, url)
 	}
-	opts := server.Options{From: from, To: to, ScanInterval: *scan}
+	if !*noOpen {
+		openBrowser(url, stderr)
+	}
+
+	type review struct{ markdown, archive string }
+	finished := make(chan review, 1)
+	opts := server.Options{From: from, To: to, ScanInterval: *scan, Wait: *wait, OnFinish: func(md, archive string) { finished <- review{md, archive} }}
 	if *scan <= 0 {
 		opts.ScanInterval = -1
 	}
-	return http.Serve(ln, server.New(repo, opts))
+	srv := &http.Server{Handler: server.New(repo, opts)}
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(ln) }()
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	// A reader that went away must not kill the process in the middle of a
+	// hand-over (the Go runtime exits on SIGPIPE from stdout otherwise): the
+	// failed write is reported below, with where the review can be found.
+	signal.Ignore(syscall.SIGPIPE)
+
+	// stop ends the server gracefully: requests in flight (the page's
+	// "finish" among them) get their answers; a straggler is cut off.
+	stop := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if srv.Shutdown(ctx) != nil {
+			srv.Close()
+		}
+	}
+	select {
+	case rev := <-finished:
+		stop()
+		// The archive keeps a copy of exactly what is printed.
+		copyAt := ""
+		if rev.archive != "" {
+			copyAt = strings.TrimSuffix(rev.archive, ".json") + ".md"
+		}
+		if _, err := io.WriteString(stdout, rev.markdown); err != nil {
+			fmt.Fprintf(stderr, "diffview: the review could not be written to stdout: %v\n", err)
+			if copyAt != "" {
+				fmt.Fprintf(stderr, "diffview: it is saved in %s\n", copyAt)
+			} else {
+				fmt.Fprintf(stderr, "diffview: it had no comments (%q)\n", comments.NoComments)
+			}
+			return exitError
+		}
+		if copyAt != "" {
+			fmt.Fprintf(stderr, "diffview: review sent; a copy is in %s\n", copyAt)
+		} else {
+			fmt.Fprintln(stderr, "diffview: review sent (no comments)")
+		}
+		return exitOK
+	case <-signals:
+		// Nothing is owed to anyone: open event streams would only make a
+		// graceful shutdown wait.
+		srv.Close()
+		if *wait {
+			fmt.Fprintln(stderr, "diffview: interrupted before the review was finished; comments so far are kept for the next run")
+		}
+		return exitInterrupted
+	case err := <-failed:
+		return fail(err)
+	}
 }
 
 // defaultPort gives each repo its own port, the same on every run. The
@@ -97,7 +197,7 @@ func defaultPort(root string) int {
 
 // listen binds 127.0.0.1 on the requested port; with none requested, on
 // the repo's default port, or on any free one if that is in use.
-func listen(port int, root string) (net.Listener, error) {
+func listen(port int, root string, stderr io.Writer) (net.Listener, error) {
 	if port != 0 {
 		return net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	}
@@ -106,7 +206,7 @@ func listen(port int, root string) (net.Listener, error) {
 	if err == nil {
 		return ln, nil
 	}
-	fmt.Fprintf(os.Stderr, "diffview: port %d (this repo's usual one) is in use; using a free port — saved preferences and viewed marks are per port\n", want)
+	fmt.Fprintf(stderr, "diffview: port %d (this repo's usual one) is in use; using a free port — saved preferences, viewed marks and unsaved comment drafts are per port\n", want)
 	return net.Listen("tcp", "127.0.0.1:0")
 }
 
@@ -126,7 +226,7 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-func openBrowser(url string) {
+func openBrowser(url string, stderr io.Writer) {
 	for _, opener := range []string{"open", "xdg-open"} {
 		path, err := exec.LookPath(opener)
 		if err != nil {
@@ -139,16 +239,16 @@ func openBrowser(url string) {
 			if err == nil {
 				return
 			}
-			fmt.Fprintf(os.Stderr, "diffview: %s could not open the browser (%v); open the URL above yourself\n", opener, err)
+			fmt.Fprintf(stderr, "diffview: %s could not open the browser (%v); open the URL above yourself\n", opener, err)
 			seen := map[string]bool{}
 			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 				if line != "" && !seen[line] {
 					seen[line] = true
-					fmt.Fprintf(os.Stderr, "  %s\n", line)
+					fmt.Fprintf(stderr, "  %s\n", line)
 				}
 			}
 		}()
 		return
 	}
-	fmt.Fprintln(os.Stderr, "diffview: no `open` or `xdg-open` found; open the URL yourself")
+	fmt.Fprintln(stderr, "diffview: no `open` or `xdg-open` found; open the URL yourself")
 }

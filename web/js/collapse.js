@@ -115,3 +115,22 @@ export function changeBlocks(types) {
 export function gapContaining(gaps, index) {
   return gaps.find((g) => index >= g.start && index < g.end) || null;
 }
+
+// uncover makes rows [start, end) visible, plus `context` rows either side:
+// every gap overlapping them is cut back, and pieces too small to be worth
+// a bar are shown as well. Returns the same array when nothing was hidden.
+export function uncover(gaps, start, end, context = CONTEXT, minGap = MIN_GAP) {
+  const lo = start - context;
+  const hi = end + context;
+  if (!gaps.some((g) => g.start < hi && g.end > lo)) return gaps;
+  const out = [];
+  for (const g of gaps) {
+    if (g.start >= hi || g.end <= lo) {
+      out.push(g);
+      continue;
+    }
+    if (lo - g.start >= minGap) out.push({ start: g.start, end: lo });
+    if (g.end - hi >= minGap) out.push({ start: hi, end: g.end });
+  }
+  return out;
+}

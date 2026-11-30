@@ -22,6 +22,8 @@
       </div>
       <label class="check" id="wrap-label"><input type="checkbox" id="wrap"> Wrap</label>
       <button type="button" id="reload">Reload</button>
+      <span id="wait-note" class="wait-note" title="diffview was started with --wait: a program (usually a coding agent) is blocked until you click Finish review" hidden>an agent is waiting</span>
+      <button type="button" id="review-toggle" aria-pressed="false"><span class="label">Review</span><span id="review-count" class="review-count" hidden></span></button>
       <button type="button" id="help" class="icon" aria-label="Keyboard shortcuts">?</button>
     </div>
   </header>
@@ -64,6 +66,26 @@
       <div id="files"></div>
       <div id="codeview" hidden></div>
     </main>
+    <!-- The review drawer; filled by reviewpanel.js. -->
+    <aside id="review" aria-label="Review" hidden>
+      <div class="panel-head">
+        <span class="review-title">Review</span>
+        <span class="count" id="review-total"></span>
+        <span class="spacer"></span>
+        <button type="button" class="close" id="review-close" aria-label="Close the review panel">×</button>
+      </div>
+      <div id="review-body">
+        <div id="review-warning" class="inline-error" role="alert" hidden></div>
+        <label class="review-label" for="review-overall">Overall comment <span id="review-saved"></span></label>
+        <textarea id="review-overall" rows="3" placeholder="A summary for the author (optional)"></textarea>
+        <div id="review-list"></div>
+      </div>
+      <div id="review-actions">
+        <button type="button" id="review-copy" title="Copy the review as markdown, to paste to the agent; nothing is cleared">Copy review</button>
+        <button type="button" id="review-finish" class="primary">Finish review</button>
+        <button type="button" id="review-discard" class="danger" title="Remove every comment (they are kept in .jj/diffview/reviews/)">Discard all</button>
+      </div>
+    </aside>
   </div>
   <!-- Shortcut hints; built by help.js, hidden via the ? overlay. -->
   <footer id="hints" aria-label="Keyboard shortcut hints"></footer>

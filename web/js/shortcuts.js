@@ -16,6 +16,8 @@ export const SHORTCUTS = [
   { keys: ['v'], action: 'viewed', label: 'Mark the current file viewed (and collapse it)', hint: 'viewed' },
   { keys: ['x'], action: 'collapse', label: 'Collapse or expand the current file', hint: 'collapse' },
   { keys: ['e'], action: 'expand', label: 'Show the whole current file / changes only', hint: 'whole file' },
+  { keys: ['c'], action: 'comment', label: 'Comment on the line under the pointer, or on the last line of the current hunk', hint: 'comment' },
+  { keys: ['m'], action: 'review', label: 'Show or hide the review panel (all comments, copy, finish)', hint: 'review' },
   { keys: ['u'], action: 'unified', label: 'Unified layout', group: 'layout', hint: 'unified / split' },
   { keys: ['s'], action: 'split', label: 'Split layout', group: 'layout' },
   { keys: ['w'], action: 'wrap', label: 'Toggle line wrapping', hint: 'wrap' },

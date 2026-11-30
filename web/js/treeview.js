@@ -10,7 +10,8 @@ const INDENT = 14; // px per level
 //   onOpen(path, info)   a file row was clicked; info is null if unchanged
 //   loadAllFiles()       resolves to every path at the selection's newest change
 //   isViewed(path)       whether a changed file is marked viewed
-export function createTreePanel({ onOpen, loadAllFiles, isViewed }) {
+//   commentCount(path)   comments showing on the file in this selection
+export function createTreePanel({ onOpen, loadAllFiles, isViewed, commentCount = () => 0 }) {
   const treeEl = document.getElementById('tree');
   const modeButtons = [...document.querySelectorAll('button[data-tree-mode]')];
 
@@ -110,6 +111,12 @@ export function createTreePanel({ onOpen, loadAllFiles, isViewed }) {
       removed ? h('span', { class: 'removed' }, `−${removed}`) : null);
   }
 
+  function commentBadge(path) {
+    const n = commentCount(path);
+    const label = `${n} comment${n === 1 ? '' : 's'}`;
+    return n ? h('span', { class: 'cmt-count', title: label, role: 'img', 'aria-label': label }, String(n)) : null;
+  }
+
   function dirRow(node, depth) {
     return h('div',
       {
@@ -142,6 +149,7 @@ export function createTreePanel({ onOpen, loadAllFiles, isViewed }) {
       },
       h('span', { class: 'twisty none' }),
       h('span', { class: 'name' }, node.name),
+      commentBadge(node.path),
       info ? counts(info.added, info.removed) : null,
       info ? h('span', { class: 'badge ' + info.status }, info.status) : null);
   }

@@ -17,7 +17,8 @@ const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home
 //   onStale()               a file's rows turned out not to match the list
 //   onCurrent(view)         the current file changed (null: none)
 //   onScroll()              the pane scrolled (at most once per frame)
-export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onStale, onCurrent, onScroll }) {
+//   comments                the comments controller, handed to every file view
+export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onStale, onCurrent, onScroll, comments = null }) {
   const mainEl = document.getElementById('main');
   const filesEl = document.getElementById('files');
   let views = [];
@@ -115,6 +116,7 @@ export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onSt
         onViewed: (checked) => onViewed(view, checked),
         onStale,
         restore: (saved && saved.get(info.path)) || null,
+        comments,
       });
       return view;
     });
@@ -264,9 +266,26 @@ export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onSt
     }
   }
 
+  // focusedLine names the last line of the change block n/p last jumped
+  // to — where `c` comments when the pointer is on no line: {path, side,
+  // line}, or null. With `first` it is the block's first line (what the
+  // URL names after n/p).
+  function focusedLine({ first = false } = {}) {
+    if (!focused || !currentView || filesEl.hidden) return null;
+    const tr = focused.rows[first ? 0 : focused.rows.length - 1];
+    if (!tr || !tr.isConnected) return null;
+    const cells = tr.querySelectorAll('td.code[data-row]');
+    const cell = cells[cells.length - 1]; // the new side when the row has both
+    if (!cell) return null;
+    const side = cell.dataset.side;
+    const line = Number(tr.querySelector(`td.ln.${side}`)?.dataset.line);
+    return line ? { path: currentView.info.path, side, line } : null;
+  }
+
   return {
     show,
     showMessage,
+    focusedLine,
     current,
     position,
     goTo,

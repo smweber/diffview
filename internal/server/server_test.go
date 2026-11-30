@@ -40,6 +40,9 @@ func do(t *testing.T, h http.Handler, method, target string) *httptest.ResponseR
 	t.Helper()
 	req := httptest.NewRequest(method, target, nil)
 	req.Host = "127.0.0.1:4000"
+	if method != "GET" {
+		req.Header.Set("Content-Type", "application/json") // what api.js sends
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec

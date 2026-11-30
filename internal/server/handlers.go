@@ -284,8 +284,9 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 	case isBinary(data):
 		resp.Binary = true
 	case len(data) > 0:
-		// Same treatment as the diff view gives stray bytes: U+FFFD.
-		text := strings.ToValidUTF8(string(data), "\uFFFD")
+		// Same treatment as the diff view gives stray bytes: one U+FFFD
+		// per byte (see validUTF8).
+		text := validUTF8(string(data))
 		resp.NoEOL = !strings.HasSuffix(text, "\n")
 		resp.Lines = highlight.Lines(path, strings.TrimSuffix(text, "\n"))
 	}
@@ -325,6 +326,12 @@ func revParam(r *http.Request) string {
 // because the user asked. It answers with the state the page is about to
 // load at, in the form /api/events reports later states.
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	// It changes something (the operation log), so like every such route it
+	// takes JSON only: a form on another site cannot send that.
+	var none struct{}
+	if !readJSON(w, r, &none) {
+		return
+	}
 	if err := s.repo.Snapshot(r.Context()); err != nil {
 		writeErr(w, err)
 		return
