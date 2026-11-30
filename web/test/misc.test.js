@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { relativeAge, firstLine, shortChangeId, changeRef } from '../js/format.js';
 import { isViewed, setViewed, viewedKey, viewedState } from '../js/viewed.js';
-import { SHORTCUTS, keyMap, hintGroups, keyFor, isTypingTarget, shortcutAction } from '../js/shortcuts.js';
+import { SHORTCUTS, keyMap, hintGroups, keyFor, isTypingTarget, shortcutAction, pageKey, PAGE_KEYS_HELP } from '../js/shortcuts.js';
 import { changeBlocks, gapContaining } from '../js/collapse.js';
 
 test('relativeAge picks the largest fitting unit', () => {
@@ -63,6 +63,27 @@ test('every shortcut key is bound once and the required keys exist', () => {
   }
   assert.equal(keyFor('reload'), 'r');
   assert.equal(keyFor('nope'), null);
+});
+
+test('pageKey: the paging keys, plain, and nothing else', () => {
+  const k = (key, mods = {}) => pageKey({ key, ...mods });
+  assert.deepEqual(k('PageDown'), { page: 1 });
+  assert.deepEqual(k('PageUp'), { page: -1 });
+  assert.deepEqual(k(' '), { page: 1 });
+  assert.deepEqual(k(' ', { shiftKey: true }), { page: -1 }, 'Shift+Space pages up');
+  assert.deepEqual(k('Home'), { to: 'top' });
+  assert.deepEqual(k('End'), { to: 'bottom' });
+  assert.deepEqual(k('ArrowDown'), { line: 1 });
+  assert.deepEqual(k('ArrowUp'), { line: -1 });
+  for (const key of ['j', 'Enter', 'Tab', 'Escape', 'ArrowLeft']) assert.equal(k(key), null, key);
+  for (const mods of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }, { isComposing: true }]) {
+    assert.equal(k('PageDown', mods), null, JSON.stringify(mods));
+  }
+  assert.equal(pageKey(null), null);
+  // None of them is a shortcut: inputs, buttons and lists keep them.
+  const map = keyMap();
+  for (const key of [' ', 'PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp']) assert.equal(map[key], undefined, key);
+  assert.ok(PAGE_KEYS_HELP.includes('Space') && PAGE_KEYS_HELP.includes('End'));
 });
 
 test('hint groups merge paired keys and keep priority order', () => {

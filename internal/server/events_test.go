@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"diffview/internal/jjtest"
+	"diffview/internal/lsp"
 )
 
 // sseClient reads the event stream of a real listener.
@@ -278,6 +279,25 @@ func TestOnlyRefreshWritesToTheRepo(t *testing.T) {
 	} {
 		if rec := do(t, s.handler(), "GET", target); rec.Code != http.StatusOK {
 			t.Errorf("GET %s = %d: %s", target, rec.Code, rec.Body)
+		}
+	}
+	// Symbol navigation reads revisions (jj file search, jj file show) and
+	// the disk; with a language server configured it also compares the two.
+	mgr := lsp.NewManager(repo.Root, lsp.Options{Specs: []lsp.Spec{
+		{Name: "none", Commands: [][]string{{"false"}}, Langs: map[string]string{".txt": "plaintext", ".go": "go"}},
+	}})
+	defer mgr.Close()
+	withLSP := build(repo, Options{From: "@", To: "@", LSP: mgr}).handler()
+	for _, h := range []http.Handler{s.handler(), withLSP} {
+		for _, op := range []string{"definition", "references", "hover"} {
+			for _, req := range []navRequest{
+				{Rev: second, Path: "a.txt", Line: 1, Col: 0, Name: "one"},
+				{Rev: second, Path: "c.go", Line: 1, Col: 8, Name: "c"},
+			} {
+				if rec := send(t, h, "POST", "/api/nav/"+op, req); rec.Code != http.StatusOK {
+					t.Errorf("POST /api/nav/%s %+v = %d: %s", op, req, rec.Code, rec.Body)
+				}
+			}
 		}
 	}
 	time.Sleep(300 * time.Millisecond) // several polls and scans

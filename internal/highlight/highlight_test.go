@@ -18,6 +18,8 @@ func TestLexersResolveByFilename(t *testing.T) {
 	// plain text or unknown types.
 	for name, want := range map[string]string{
 		"x.sql": "SQL", "X.SQL": "SQL", "x.md": "Markdown", "x.txt": "", "unknown.zzz": "",
+		// Go's module files: not AMPL (.mod), shown as plain text.
+		"go.mod": "Go module", "svc/go.mod": "Go module", "go.sum": "Go checksums", "go.work": "Go workspace",
 	} {
 		if got := Language(name); got != want {
 			t.Errorf("Language(%q) = %q, want %q", name, got, want)
@@ -72,6 +74,12 @@ func TestCSSHasBothThemes(t *testing.T) {
 	css := CSS()
 	if !strings.Contains(css, ".code .k{") || !strings.Contains(css, "prefers-color-scheme: dark") {
 		t.Errorf("unexpected css:\n%.300s", css)
+	}
+}
+
+func TestGoModIsPlainText(t *testing.T) {
+	if got := Lines("svc/go.mod", "module example.com/x\n\ngo 1.21\n"); got[0] != "module example.com/x" {
+		t.Errorf("go.mod line = %q", got[0])
 	}
 }
 

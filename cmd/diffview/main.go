@@ -19,6 +19,7 @@ import (
 
 	"diffview/internal/comments"
 	"diffview/internal/jj"
+	"diffview/internal/lsp"
 	"diffview/internal/server"
 )
 
@@ -33,13 +34,13 @@ usage: diffview [flags] [revset...]
   diffview @-              one change
   diffview 'trunk()..@'    a range as one diff (must be contiguous)
   diffview --wait @        show @, wait for the review, print it
-  diffview --no-open @-    print the URL only
 
 flags:
   --wait               block until "Finish review", print the review, exit 0
   --port N             port on 127.0.0.1 (default: a stable one per repo)
-  --no-open            do not open a browser
+  --no-open            do not open a browser, only print the URL
   --scan-interval D    how often to look for uncommitted edits (2s; 0 = off)
+  --no-lsp             never start a language server (they may write caches)
 
 For coding agents:
   --wait blocks until the human clicks "Finish review", then prints their
@@ -49,7 +50,7 @@ For coding agents:
   start it in the background and tell the human the URL it prints.
 
 Opens a browser via open/xdg-open and always prints the URL. Never rewrites
-history or edits files; review comments are stored under .jj/diffview/.
+history or edits files itself; review comments are stored under .jj/diffview/.
 `
 
 // Exit codes.
@@ -73,6 +74,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	noOpen := fs.Bool("no-open", false, "")
 	wait := fs.Bool("wait", false, "")
 	scan := fs.Duration("scan-interval", server.DefaultScanInterval, "")
+	noLSP := fs.Bool("no-lsp", false, "")
 	revsets, err := parseArgs(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, help)
@@ -128,6 +130,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	type review struct{ markdown, archive string }
 	finished := make(chan review, 1)
 	opts := server.Options{From: from, To: to, ScanInterval: *scan, Wait: *wait, OnFinish: func(md, archive string) { finished <- review{md, archive} }}
+	if !*noLSP {
+		// Nothing is started here: a language server comes up when the
+		// reader first asks for a definition in a file of its language.
+		// Whatever is running then is stopped on every way out of run.
+		opts.LSP = lsp.NewManager(repo.Root, lsp.Options{})
+		defer opts.LSP.Close()
+	}
 	if *scan <= 0 {
 		opts.ScanInterval = -1
 	}

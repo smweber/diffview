@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -110,7 +112,7 @@ func TestHelpFitsOneScreen(t *testing.T) {
 	for _, want := range []string{
 		"jj (Jujutsu)", "jj workspace", "revsets, not git refs", "usage: diffview [flags] [revset...]",
 		"\n  diffview  ", "diffview @-", "'trunk()..@'", "contiguous", "diffview --wait @",
-		"--wait ", "--port N", "--no-open", "--scan-interval D",
+		"--wait ", "--port N", "--no-open", "--scan-interval D", "--no-lsp", "language server",
 		"For coding agents", "Finish review", "markdown on stdout", "exits 0", "stderr", "timeout", "background",
 		"open/xdg-open", "prints the URL", ".jj/diffview/",
 	} {
@@ -167,6 +169,7 @@ func buildBinary(t *testing.T) string {
 // waiting is a running `diffview --wait`.
 type waiting struct {
 	cmd    *exec.Cmd
+	dir    string // the repository
 	url    string
 	stdout syncBuffer
 	stderr *lockedBuffer
@@ -205,7 +208,7 @@ func startWaiting(t *testing.T, args ...string) *waiting {
 	t.Helper()
 	bin := buildBinary(t)
 	dir := jjtest.NewRepo(t) // also points JJ_CONFIG at a test config
-	w := &waiting{done: make(chan error, 1), stderr: &lockedBuffer{lines: make(chan string, 64)}}
+	w := &waiting{dir: dir, done: make(chan error, 1), stderr: &lockedBuffer{lines: make(chan string, 64)}}
 	w.cmd = exec.Command(bin, append([]string{"--wait", "--no-open"}, args...)...)
 	w.cmd.Dir = dir
 	w.cmd.Stdout = &w.stdout
@@ -548,5 +551,88 @@ func TestWaitWithStdoutClosed(t *testing.T) {
 	}
 	if data, err := os.ReadFile(m[1]); err != nil || !strings.Contains(string(data), "> only an overall comment") {
 		t.Errorf("the saved review (%s): %v\n%s", m[1], err, data)
+	}
+}
+
+// childrenOf lists the pids of a process's children (Linux /proc). The
+// kernel files them under the thread that forked them.
+func childrenOf(pid int) []int {
+	files, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", pid))
+	var out []int
+	for _, file := range files {
+		data, _ := os.ReadFile(file)
+		for _, f := range strings.Fields(string(data)) {
+			if n, err := strconv.Atoi(f); err == nil {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+// A language server started by a lookup must not outlive diffview, however
+// it ends; and --no-lsp must start none at all.
+func TestLanguageServersAreStoppedOnExit(t *testing.T) {
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skip("gopls not installed")
+	}
+	if _, err := os.Stat("/proc/self/task"); err != nil {
+		t.Skip("no /proc to look for child processes in")
+	}
+	for _, c := range []struct {
+		name string
+		args []string
+		want bool // a server is started
+	}{{"default", nil, true}, {"--no-lsp", []string{"--no-lsp"}, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := startWaiting(t, c.args...)
+			var diff struct {
+				Changes []struct {
+					Parents []string `json:"parents"`
+				} `json:"changes"`
+			}
+			w.request(t, "GET", "/api/diff", nil, &diff)
+			// gopls is used only inside a Go module: one on disk (not
+			// snapshotted — only the disk is looked at for it).
+			if err := os.WriteFile(filepath.Join(w.dir, "go.mod"), []byte("module example.com/c\n\ngo 1.21\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// c.go is in the parent commit and unchanged on disk.
+			lookup := map[string]any{"rev": diff.Changes[0].Parents[0], "path": "c.go", "line": 1, "col": 8, "name": "c"}
+			var resp struct {
+				Engine string `json:"engine"`
+			}
+			if code := w.request(t, "POST", "/api/nav/definition", lookup, &resp); code != 200 || resp.Engine == "" {
+				t.Fatalf("POST /api/nav/definition = %d %+v\n%s", code, resp, w.stderr.all.String())
+			}
+			var kids []int
+			for i := 0; i < 100 && c.want && len(kids) == 0; i++ {
+				time.Sleep(50 * time.Millisecond)
+				kids = childrenOf(w.cmd.Process.Pid)
+			}
+			if !c.want {
+				time.Sleep(300 * time.Millisecond)
+				kids = childrenOf(w.cmd.Process.Pid)
+			}
+			if (len(kids) > 0) != c.want {
+				t.Fatalf("child processes = %v, want a language server: %v", kids, c.want)
+			}
+			if err := w.cmd.Process.Signal(syscall.SIGINT); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			if code := w.exit(t); code != 130 {
+				t.Errorf("exit code %d, want 130", code)
+			}
+			if took := time.Since(start); took > 8*time.Second {
+				t.Errorf("exit took %v", took)
+			}
+			for _, pid := range kids {
+				// Reaped by diffview before it exited: the pid is free.
+				if err := syscall.Kill(pid, 0); err == nil {
+					t.Errorf("language server process %d outlived diffview", pid)
+				}
+			}
+		})
 	}
 }

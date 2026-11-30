@@ -16,6 +16,7 @@ export const SHORTCUTS = [
   { keys: ['v'], action: 'viewed', label: 'Mark the current file viewed (and collapse it)', hint: 'viewed' },
   { keys: ['x'], action: 'collapse', label: 'Collapse or expand the current file', hint: 'collapse' },
   { keys: ['e'], action: 'expand', label: 'Show the whole current file / changes only', hint: 'whole file' },
+  { keys: ['d'], action: 'definition', label: 'Go to the definition of the selected name, or the one under the pointer, and list where it is used (also: Ctrl/Cmd+click a name)', hint: 'definition' },
   { keys: ['c'], action: 'comment', label: 'Comment on the line under the pointer, or on the last line of the current hunk', hint: 'comment' },
   { keys: ['m'], action: 'review', label: 'Show or hide the review panel (all comments, copy, finish)', hint: 'review' },
   { keys: ['u'], action: 'unified', label: 'Unified layout', group: 'layout', hint: 'unified / split' },
@@ -24,8 +25,34 @@ export const SHORTCUTS = [
   { keys: ['b'], action: 'sidebar', label: 'Toggle the sidebar', hint: 'sidebar' },
   { keys: ['r'], action: 'reload', label: 'Reload from the repository', hint: 'reload' },
   { keys: ['?'], action: 'help', label: 'Show or hide this help' },
-  { keys: ['Escape'], action: 'escape', label: 'Close an overlay; leave the file view' },
+  { keys: ['Escape'], action: 'escape', label: 'Close an overlay or the symbol panel; leave the file view' },
 ];
+
+// The paging keys. They are not shortcuts (no action of ours, not in the
+// map): the browser scrolls with them — but only the scroller that has the
+// focus, and after Esc or a closed panel the focus is on <body>, which
+// does not scroll (the code is in #main). pageKey says how such a key
+// moves the code: {page: ±1}, {line: ±1} or {to: 'top' | 'bottom'}; null
+// for any other key or with a modifier (Shift only for Shift+Space). The
+// caller decides that the focus is where nothing else would use the key.
+// For the `?` overlay: a line under the table (five key caps in a row of
+// it would widen the key column for every other row).
+export const PAGE_KEYS_HELP = 'PgUp / PgDn, Space / Shift+Space, Home / End and the arrow keys scroll the code, also when nothing has focus (after Esc).';
+
+export function pageKey(ev) {
+  if (!ev || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return null;
+  if (ev.key === ' ') return { page: ev.shiftKey ? -1 : 1 };
+  if (ev.shiftKey) return null;
+  switch (ev.key) {
+    case 'PageDown': return { page: 1 };
+    case 'PageUp': return { page: -1 };
+    case 'ArrowDown': return { line: 1 };
+    case 'ArrowUp': return { line: -1 };
+    case 'Home': return { to: 'top' };
+    case 'End': return { to: 'bottom' };
+  }
+  return null;
+}
 
 // keyMap returns {key: action} for the handler.
 export function keyMap(shortcuts = SHORTCUTS) {

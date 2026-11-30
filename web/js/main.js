@@ -1,6 +1,6 @@
 // Wires the page together: which selection is shown, the URL, reloading,
 // and the shortcuts. The parts live in their own modules.
-import { api, serverEvents } from './api.js';
+import { api, checkServer, serverEvents } from './api.js';
 import { changeIdEl, createChangesPanel } from './changes.js';
 import { createCodeView } from './codeview.js';
 import { createComments } from './comments.js';
@@ -11,11 +11,13 @@ import { createFinder } from './finder.js';
 import { changeRef, firstLine } from './format.js';
 import { sameSelection } from './hash.js';
 import { initKeys, withKey } from './help.js';
+import { createNav } from './nav.js';
 import { prefs } from './prefs.js';
 import { rangeBetween, selectionOf, step } from './range.js';
 import { createReviewPanel } from './reviewpanel.js';
 import { createRouter } from './router.js';
 import { initSidebar } from './sidebar.js';
+import { navTarget } from './symbols.js';
 import { showText, toast } from './toast.js';
 import { createTreePanel } from './treeview.js';
 import { setViewed, viewedState } from './viewed.js';
@@ -32,7 +34,8 @@ const viewButtons = [...document.querySelectorAll('button[data-view]')];
 const state = {
   sel: null, // {from, to}: change ids of the selection shown
   diff: null, // its /api/diff response
-  open: null, // path of the unchanged file shown instead of the diff
+  open: null, // path of the file shown in the code view instead of the diff
+  openRev: null, // the commit it is shown at, when not the selection's newest
   anchorId: null, // where a shift-click range starts
   tree: null, // {commit, promise}: all files at the newest change
   loaded: null, // {opId, wc}: repo state the page's data was loaded at
@@ -112,6 +115,12 @@ const finder = createFinder({
   },
   onPick: (item) => openPath(item.path, item.changed),
 });
+// Symbol navigation: Ctrl/Cmd+click or `d` on a name (nav.js).
+const nav = createNav({
+  locate: locateCell,
+  goTo: goToPlace,
+  enabled: () => Boolean(state.diff) && !finder.isOpen() && !comments.review.finished && !serverGone,
+});
 const keys = initKeys(
   {
     nextFile: () => pane.stepFile(1),
@@ -131,6 +140,7 @@ const keys = initKeys(
     },
     expand: () => pane.current()?.toggleWhole(),
     comment: startComment,
+    definition: nav.act,
     review: review.toggle,
     unified: () => setView('unified'),
     split: () => setView('split'),
@@ -138,11 +148,13 @@ const keys = initKeys(
     sidebar: sidebar.toggle,
     reload,
     escape: () => {
-      if (state.open) closeFile({ push: true });
+      if (nav.closePopover()) return;
+      if (nav.isOpen()) nav.close();
+      else if (state.open) closeFile({ push: true });
       else hideNotice();
     },
   },
-  { blocked: () => finder.isOpen() || comments.review.finished || serverGone },
+  { blocked: () => finder.isOpen() || comments.review.finished || serverGone, scroller: mainEl },
 );
 
 // ---- view preferences ----
@@ -226,9 +238,11 @@ function pinRoute(position) {
 // Nothing in the page works without it, so say that, once, instead of a
 // "Failed to fetch" under every button.
 let serverGone = false;
+let events = null; // the event stream: {stop}
 function showGone() {
   if (serverGone || comments.review.finished) return;
   serverGone = true;
+  if (events) events.stop(); // no reconnecting behind the notice
   // Behind the notice nothing may go on claiming that an agent is waiting
   // or offer to send, save or delete anything.
   comments.setGone(true);
@@ -323,6 +337,75 @@ async function jumpToDraft(draft) {
   await showText('Unsaved comment', draft.text, 'The code this draft was written on is not shown any more (the change was rewritten, or is gone). Copy the text into a new comment, then discard the draft.');
 }
 
+// ---- symbol navigation ----
+
+// The commit each side of the diff shows: the new side is the selection's
+// newest commit; the old side is the first parent of its oldest (for a
+// merge the diff's old side mixes several parents — the first stands in).
+const newCommit = () => state.diff.changes[0].commitId;
+const oldCommit = () => state.diff.changes[state.diff.changes.length - 1].parents[0] || null;
+
+// locateCell says which line of which file at which commit a code cell
+// shows: {rev, path, line}, or null.
+function locateCell(cell) {
+  if (!state.diff) return null;
+  const section = cell.closest('section.file');
+  const tr = cell.closest('tr');
+  if (!section || !tr) return null;
+  if (section.classList.contains('plain')) {
+    const shown = code.shown;
+    return shown ? { rev: shown.rev, path: shown.path, line: Number(cell.dataset.row) + 1 } : null;
+  }
+  const view = pane.view(section.dataset.path);
+  const side = cell.dataset.side === 'old' ? 'old' : 'new';
+  const line = Number(tr.querySelector(`td.ln.${side}`)?.dataset.line);
+  if (!view || !line) return null;
+  if (side === 'new') return { rev: newCommit(), path: view.info.path, line };
+  return { rev: oldCommit(), path: view.info.oldPath || view.info.path, line };
+}
+
+// goToPlace shows line `line` of `path` as it is at commit `rev`: in the
+// diff if the diff on screen has that line (either side), otherwise in the
+// code view at that commit. Either way it is a new history entry, and the
+// entry left behind remembers where the reader was, so Back returns there.
+async function goToPlace({ rev, path, line }) {
+  if (!state.diff) return;
+  const target = navTarget({ rev, path }, { toCommit: newCommit(), oldCommit: oldCommit(), files: state.diff.files });
+  // The position being left, exactly as it is now.
+  clearTimeout(routeTimer);
+  routeTimer = null;
+  if (!settling) writeRoute(false);
+  let cells = [];
+  if (target.kind === 'diff') {
+    closeFile();
+    // A few lines of what is above the target stay in view.
+    if (!(await pane.goTo({ path: target.path, side: target.side, line, offset: 3 * 20 }))) return;
+    clearTimeout(routeTimer);
+    routeTimer = null;
+    router.push({ ...currentRoute(), file: target.path, side: target.side, line });
+    // The scrolling just done must not rewrite the entry just made.
+    settling++;
+    setTimeout(() => settling--, 400);
+    const ln = filesEl.querySelector(`section.file[data-path="${CSS.escape(target.path)}"] td.ln.${target.side}[data-line="${line}"]`);
+    const tr = ln && ln.closest('tr');
+    // In the unified table an unchanged line has one code cell for both sides.
+    if (tr) cells = [tr.querySelector(`td.code.${target.side}`) || tr.querySelector('td.code')];
+  } else {
+    await openFile(path, { push: true, line: Math.max(1, line - 3), rev, reuse: true });
+    if (state.open !== path) return;
+    writeRoute(false); // now that it is scrolled: the entry names the line
+    cells = [code.rowAt(line)?.querySelector('td.code')];
+  }
+  updateCurrent();
+  for (const cell of cells) {
+    if (!cell) continue;
+    cell.classList.remove('nav-target');
+    void cell.offsetWidth; // restart the animation on a second visit
+    cell.classList.add('nav-target');
+    setTimeout(() => cell.classList.remove('nav-target'), 2500);
+  }
+}
+
 // ---- top bar ----
 
 function renderSelection(diff) {
@@ -393,6 +476,8 @@ function allFiles() {
 // Resolves true if the selection is now shown.
 async function select(sel, opts = {}) {
   const { push = false, inline = false, keep = false, position = null, open = null, fallback = false } = opts;
+  // What the symbol panel lists is about the revision it was asked in.
+  if (!keep) nav.close();
   if (push) flushRoute();
   const mine = ++selectSeq;
   settling++;
@@ -409,7 +494,7 @@ async function select(sel, opts = {}) {
         let what = 'The change diffview was started with';
         if (sel) what = sel.from === sel.to ? `Change ${sel.from.slice(0, 12)}` : `The range ${sel.from.slice(0, 12)} → ${sel.to.slice(0, 12)}`;
         showNotice(`${what} no longer exists in this repository (abandoned?). Showing the working copy (@) instead.`);
-        return await select({ from: '@', to: '@' }, { fallback: true, open });
+        return await select({ from: '@', to: '@' }, { fallback: true, open, openRev: opts.openRev });
       }
       if (inline) {
         changes.showMessage(`${err.message} The selection is unchanged.`);
@@ -448,7 +533,7 @@ async function select(sel, opts = {}) {
         state.open = null;
         mainEl.scrollTop = 0;
       }
-      await openFile(open, { line: opts.openLine, top: opts.openTop });
+      await openFile(open, { line: opts.openLine, top: opts.openTop, rev: opts.openRev });
     } else {
       closeFile();
       if (!position || !(await pane.goTo(position))) pane.goTop();
@@ -498,22 +583,40 @@ async function openPath(path, info) {
   updateCurrent();
 }
 
-async function openFile(path, { push = false, line = null, top = null } = {}) {
+// openFile shows a file in the code view: at the selection's newest commit
+// or, with `rev`, at another one (then without comments). `line` is the
+// line to put under the header, `top` a scroll position to restore. With
+// `reuse`, a file that is already shown at that commit is only scrolled.
+async function openFile(path, { push = false, line = null, top = null, rev = null, reuse = false } = {}) {
   if (push) flushRoute();
+  const commit = rev || newCommit();
+  const same = reuse && state.open === path && code.loaded && code.shown?.rev === commit;
   if (!state.open) diffScroll = mainEl.scrollTop;
   state.open = path;
+  state.openRev = commit === newCommit() ? null : commit;
   filesEl.hidden = true;
   settling++;
   try {
-    const shown = code.show(state.diff.changes[0].commitId, path);
+    const place = () => {
+      const row = line ? code.rowAt(line) : null;
+      if (top !== null) mainEl.scrollTop = top;
+      else if (row) mainEl.scrollTop += row.getBoundingClientRect().top - codeLine();
+      else mainEl.scrollTop = 0;
+    };
+    if (same) {
+      place();
+      if (push) router.push(currentRoute());
+      return;
+    }
+    const shown = code.show(commit, path, { other: Boolean(state.openRev) });
     mainEl.scrollTop = 0;
-    // Unfold the tree down to the file: it was asked for by name.
-    tree.setCurrent(path, { reveal: true });
+    // Unfold the tree down to the file: it was asked for by name. (The
+    // tree lists the newest commit; a file of another one may not be in it.)
+    if (state.openRev) tree.setCurrent(path);
+    else tree.setCurrent(path, { reveal: true });
     if (push) router.push(currentRoute());
     if (!(await shown) || state.open !== path) return;
-    const row = line ? code.rowAt(line) : null;
-    if (top !== null) mainEl.scrollTop = top;
-    else if (row) mainEl.scrollTop += row.getBoundingClientRect().top - codeLine();
+    place();
   } finally {
     settling--;
   }
@@ -523,6 +626,7 @@ function closeFile({ push = false } = {}) {
   if (!state.open) return;
   if (push) flushRoute();
   state.open = null;
+  state.openRev = null;
   code.hide();
   filesEl.hidden = false;
   mainEl.scrollTop = diffScroll;
@@ -536,7 +640,7 @@ const codeLine = () => mainEl.getBoundingClientRect().top + (code.header?.offset
 // ---- URL ----
 
 function currentRoute() {
-  const route = { from: state.sel?.from ?? null, to: state.sel?.to ?? null, open: state.open, file: null, side: null, line: null, log: logRevset || null };
+  const route = { from: state.sel?.from ?? null, to: state.sel?.to ?? null, open: state.open, rev: state.open ? state.openRev : null, file: null, side: null, line: null, log: logRevset || null };
   if (state.open) {
     const line = mainEl.scrollTop > 0 ? code.topLine(codeLine()) : null;
     if (line) Object.assign(route, { side: 'new', line });
@@ -592,13 +696,13 @@ async function onNavigate(route) {
   const sel = route.from ? { from: route.from, to: route.to } : null;
   const position = route.file ? { path: route.file, side: route.side || 'new', line: route.line, offset: 0 } : null;
   if (!sel || !state.sel || !sameSelection(sel, state.sel)) {
-    await select(sel, { position, open: route.open, openLine: route.line });
+    await select(sel, { position, open: route.open, openLine: route.line, openRev: route.rev });
     return;
   }
   settling++;
   try {
     if (route.open) {
-      await openFile(route.open, { line: route.line });
+      await openFile(route.open, { line: route.line, rev: route.rev, reuse: true });
     } else {
       closeFile();
       // A route that names no file means the top, first file current.
@@ -656,12 +760,13 @@ async function reload() {
   flushRoute();
   try {
     const open = state.open;
+    const openRev = state.openRev;
     const position = open ? null : pane.position();
     const openTop = open ? mainEl.scrollTop : null;
     await snapshot();
     await Promise.all([
       changes.load(),
-      select(state.sel, { keep: Boolean(state.sel), position, open, openTop }),
+      select(state.sel, { keep: Boolean(state.sel), position, open, openTop, openRev }),
     ]);
     // select marked the rows of the old list; the new one needs it again.
     if (state.diff) changes.setSelected(state.diff.changes.map(changeRef));
@@ -695,14 +800,19 @@ async function start() {
     changes.showError(`The revset in the link was rejected; showing the default log instead.\n${route.log}\n\n${why}`);
   });
   const position = route.file ? { path: route.file, side: route.side || 'new', line: route.line, offset: 0 } : null;
-  await select(route.from ? { from: route.from, to: route.to } : null, { position, open: route.open, openLine: route.line });
+  await select(route.from ? { from: route.from, to: route.to } : null, { position, open: route.open, openLine: route.line, openRev: route.rev });
   await listed;
   writeRoute(false); // in case the revset from the link was dropped
   if (state.diff) changes.setSelected(state.diff.changes.map(changeRef));
-  watchRepo(onRepoState, ({ finished }) => {
+  events = watchRepo(onRepoState, ({ finished }) => {
     // The review changed in another tab, or was handed over from one.
     if (finished) comments.markFinished();
     else comments.reload();
+  }, () => {
+    // The stream broke: the server may have exited. Ask it (checkServer
+    // shows the notice only if nothing answers and the page is not being
+    // left), rather than wait for the reader's next click to find out.
+    if (!serverGone) checkServer();
   });
 }
 

@@ -12,9 +12,19 @@
 // onComments({finished}) is called when the review changed on the server
 // (a comment saved in another tab), and on every (re)connect, since changes
 // made while this tab was hidden were not heard.
-export function watchRepo(onState, onComments = () => {}) {
-  if (typeof EventSource === 'undefined') return;
+//
+// onLost() is called when the open stream breaks — the first sign that the
+// server may have gone, seconds before any request of the reader's would
+// find out. It is only a hint: the stream also breaks when the page is
+// being left, and EventSource reconnects by itself; the callee asks the
+// server before it says anything. Closing the stream ourselves (tab
+// hidden, stop) is not a break.
+//
+// Returns {stop}: close the stream for good.
+export function watchRepo(onState, onComments = () => {}, onLost = () => {}) {
+  if (typeof EventSource === 'undefined') return { stop() {} };
   let source = null;
+  let stopped = false;
   const handle = (ev) => {
     try {
       const state = JSON.parse(ev.data);
@@ -24,8 +34,12 @@ export function watchRepo(onState, onComments = () => {}) {
     }
   };
   const open = () => {
-    if (source || document.hidden) return;
-    source = new EventSource('/api/events');
+    if (source || document.hidden || stopped) return;
+    const mine = new EventSource('/api/events');
+    source = mine;
+    mine.addEventListener('error', () => {
+      if (source === mine && !document.hidden) onLost();
+    });
     source.addEventListener('hello', handle);
     source.addEventListener('change', handle);
     source.addEventListener('hello', () => onComments({ finished: false }));
@@ -45,4 +59,10 @@ export function watchRepo(onState, onComments = () => {}) {
   };
   document.addEventListener('visibilitychange', () => (document.hidden ? close() : open()));
   open();
+  return {
+    stop() {
+      stopped = true;
+      close();
+    },
+  };
 }

@@ -46,6 +46,18 @@ function probe() {
   return probing;
 }
 
+// checkServer is for hints that the server may have gone (the event stream
+// broke): after a moment — a page being left says so meanwhile — it asks
+// the server, and only if nothing answers is it reported gone. Resolves
+// true when the server is there (or the page is on its way out).
+export async function checkServer(delay = 500) {
+  await new Promise((resolve) => setTimeout(resolve, delay));
+  if (leaving) return true;
+  const alive = await probe();
+  if (!alive && !leaving) serverEvents.gone();
+  return alive || leaving;
+}
+
 async function request(method, path, params = {}, body = undefined, as = 'json') {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -97,6 +109,13 @@ export const api = {
   diffFile: (from, to, path) => request('GET', '/api/diff/file', { from, to, path }),
   file: (rev, path) => request('GET', '/api/file', { rev, path }),
   tree: (rev) => request('GET', '/api/tree', { rev }),
+
+  // Symbol navigation. where = {rev, path, line, col, name, passive?}: a
+  // name at a place in a file at a commit (col: its index in the line).
+  // Each answers {name, engine, lsp, note?, hover?, items, truncated?}.
+  navDefinition: (where) => request('POST', '/api/nav/definition', {}, where),
+  navReferences: (where) => request('POST', '/api/nav/references', {}, where),
+  navHover: (where) => request('POST', '/api/nav/hover', {}, where),
 
   // The review: comments, the overall comment, and handing it over.
   // With a selection ({from, to, fromCommit, toCommit}) each comment comes

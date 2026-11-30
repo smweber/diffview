@@ -2,14 +2,15 @@
 
 A local web viewer for reviewing [jj](https://jj-vcs.dev) diffs: syntax-highlighted, with expandable
 context, unified and split layouts, word-level highlights, a change list for picking one change or a
-range, a file tree, keyboard navigation and live refresh — and line comments that are handed back
+range, a file tree, keyboard navigation, go-to-definition and live refresh — and line comments that are handed back
 to whoever wrote the code, as markdown a coding agent can act on. One Go binary, no JS build step.
 
 ## Install
 
     go install ./cmd/diffview        # or: go build -o diffview ./cmd/diffview
 
-Needs `jj` on `PATH`.
+Needs `jj` on `PATH` (developed against 0.47.1; symbol search uses `jj file search`). Language servers are
+optional; see *Going to a definition*.
 
 ## Use
 
@@ -25,8 +26,8 @@ The arguments only choose what is shown first; the page can select any other cha
 
 The arguments are jj revsets, not git refs. `diffview --help` is a one-screen summary.
 
-Flags: `--wait` (below), `--port N`, `--no-open` (just print the URL) and `--scan-interval D`
-(default `2s`; `0` = never). The server binds to 127.0.0.1 only and runs until Ctrl-C. The browser is opened with `open`
+Flags: `--wait` (below), `--port N`, `--no-open` (just print the URL), `--scan-interval D`
+(default `2s`; `0` = never) and `--no-lsp` (never start a language server; see below). The server binds to 127.0.0.1 only and runs until Ctrl-C. The browser is opened with `open`
 (or `xdg-open`). Without `--port`, each repo gets its own port derived from its path, the same on
 every run, so the preferences and "viewed" marks the browser keeps per origin survive restarts; if
 that port is in use a free one is taken and diffview says so.
@@ -43,8 +44,55 @@ that port is in use a free one is taken and diffview says so.
   changes.
 - The URL holds the selection and position, so reload, back/forward and sharing a link work.
 - Keys: `j`/`k` file, `n`/`p` hunk, `[`/`]` older/newer change, `t` find file, `v` viewed,
-  `x` collapse, `e` whole file, `c` comment, `m` review, `u`/`s` unified/split, `w` wrap,
-  `b` sidebar, `r` reload, `?` help.
+  `x` collapse, `e` whole file, `d` definition, `c` comment, `m` review, `u`/`s` unified/split,
+  `w` wrap, `b` sidebar, `r` reload, `?` help.
+
+### Going to a definition
+
+While reading a diff: what is this function, where is it defined, who else calls it?
+
+- **Ctrl+click** a name (**Cmd+click** on a Mac) — in a diff, on either side, or in a plain file.
+  Or select the name (or just point at it) and press `d`.
+- If there is exactly one definition, the page goes there; **Back** returns to where you were.
+  A panel under the code lists the definition(s) and every use, grouped by file; click a line to
+  go to it. Lines that the diff shows are shown in the diff; anything else opens as a plain file
+  at the revision you were looking at. `Esc` closes the panel.
+- Hold Ctrl/Cmd over a name without clicking: it is underlined, and after a moment a small box
+  shows what is known about it (signature and documentation, or the line that defines it).
+
+Each answer says who gave it:
+
+- **text search** — works for every language and every revision. It searches the files *of the
+  revision you are looking at* (not the disk) for the name as a whole word, and ranks lines that
+  look like a definition first (`fn name`, `def name`, `func name`, `class name`,
+  `CREATE TABLE name`, …; patterns for Gleam, Elixir, Go, Python, JavaScript/TypeScript, SQL,
+  bash, fish, TOML and Rust). It knows nothing of scopes or types: "likely definition" is a guess.
+- **a language server** (`gopls`, `gleam lsp`, …) — exact, with types and documentation. Used when
+  one is installed for the file's language, the file is in a project of that language (a `go.mod`
+  or `go.work`, `gleam.toml`, `package.json`/`tsconfig.json`, `pyproject.toml`/`setup.py`/…,
+  `Cargo.toml` or `mix.exs` in its directory or above, up to the repository root — shell scripts
+  need none), *and* the file you are looking at is byte for byte the file on disk (language servers read the disk, not revisions): typically the newest change of a
+  selection that ends at `@`. Otherwise — an older revision, the old side of a diff, a server
+  that is still starting or has nothing to say — the text search answers, and the panel says why.
+
+Language servers diffview knows how to start, when their binary is on `PATH` (nothing is ever
+installed or downloaded): `gopls` and `gleam lsp` (tested), and — untested, by their documented
+command lines — `typescript-language-server --stdio`, `pyright-langserver --stdio` (or
+`basedpyright-langserver`, `pylsp`), `rust-analyzer`, `elixir-ls` (or `expert --stdio`,
+`nextls --stdio`) and `bash-language-server start`. A file outside any project of its language
+gets the text search, and no server is started for it.
+
+**Side effects.** diffview itself never edits your files, but a language server is someone
+else's program running in your repository, and may write there: `gleam lsp` compiles into
+`build/` (and creates `manifest.toml` if the project has none); `gopls` fills Go's caches in your
+home directory. So a server is started only when you first ask for a definition in a file of its
+language — never by merely opening the page or hovering — and all of them are stopped when
+diffview exits. Make sure build output is ignored (`build/` in `.gitignore`), or it becomes part
+of the working-copy change at the next Reload. `diffview --no-lsp` never starts one: text search
+only.
+
+Results outside the repository (the Go standard library, dependencies) are listed with their
+path and line, but cannot be opened: diffview serves no files from outside the repository.
 
 ### Commenting
 
@@ -134,5 +182,8 @@ created files that jj does not track yet are picked up by the next Reload, not b
     go vet ./... && go test -race -count=1 ./...
     node --test 'web/test/*.test.js'
     testdata/mkrepo.sh /tmp/fixture && (cd /tmp/fixture && diffview '@---::@')
+    testdata/mklsprepo.sh /tmp/lspfixture && (cd /tmp/lspfixture && diffview @)   # gopls, gleam lsp
+
+The tests that talk to `gopls` and `gleam lsp` skip when the binary is missing.
 
 See `docs/design.md` for the architecture and API.

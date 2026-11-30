@@ -19,8 +19,21 @@ const (
 	maxLineLen = 5000
 )
 
+// goFiles are Go's own module files. Chroma has no lexer for them and would
+// match go.mod to AMPL (by .mod), go.work.sum to nothing sensible: they are
+// shown as plain text under a name of their own.
+var goFiles = map[string]string{
+	"go.mod":      "Go module",
+	"go.sum":      "Go checksums",
+	"go.work":     "Go workspace",
+	"go.work.sum": "Go checksums",
+}
+
 // lexerFor picks the lexer for a file name; nil means no highlighting.
 func lexerFor(filename string) chroma.Lexer {
+	if _, ok := goFiles[filepath.Base(filename)]; ok {
+		return nil
+	}
 	// Chroma maps .sql to its MySQL dialect; the PostgreSQL lexer knows far
 	// more types and is the better default for generic SQL.
 	if strings.EqualFold(filepath.Ext(filename), ".sql") {
@@ -32,6 +45,9 @@ func lexerFor(filename string) chroma.Lexer {
 // Language returns the display name of the language chosen for a file name,
 // or "" when there is none (unknown types and plain text).
 func Language(filename string) string {
+	if name, ok := goFiles[filepath.Base(filename)]; ok {
+		return name
+	}
 	l := lexerFor(filename)
 	if l == nil {
 		return ""

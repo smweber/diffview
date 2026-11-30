@@ -1,5 +1,6 @@
-// The plain code view: one unchanged file at a revision, highlighted, with
-// line numbers. It uses the diff view's markup (section.file, table.diff)
+// The plain code view: one file at a revision, highlighted, with line
+// numbers — an unchanged file of the selection, or (symbol navigation) any
+// file at the commit a lookup was made in. It uses the diff view's markup (section.file, table.diff)
 // so rows are addressable and styled the same way.
 import { htmlText } from './anchor.js';
 import { api } from './api.js';
@@ -12,12 +13,18 @@ import { withKey } from './help.js';
 export function createCodeView({ onBack, comments = null }) {
   const root = document.getElementById('codeview');
   let shown = null; // {rev, path}
+  let loaded = false; // its lines are drawn
   let seq = 0;
 
-  // show loads and draws path at rev. Resolves true once drawn.
-  async function show(rev, path) {
+  // show loads and draws path at rev. Resolves true once drawn. With
+  // `other` the revision is not the selection's newest commit (the old
+  // side of the diff, say): the header says which, and there are no
+  // comments — a comment made here would be anchored to the wrong content.
+  async function show(rev, path, { other = false } = {}) {
     const mine = ++seq;
     shown = { rev, path };
+    loaded = false;
+    const commentable = comments && !other;
     const back = h('button', { type: 'button', class: 'back', title: withKey('Back to the diff', 'escape') }, '← Back to diff');
     back.addEventListener('click', onBack);
     const langEl = h('span', { class: 'lang' });
@@ -26,7 +33,9 @@ export function createCodeView({ onBack, comments = null }) {
       h('span', { class: 'path', title: path },
         path.includes('/') ? h('span', { class: 'dir' }, h('bdi', {}, path.slice(0, path.lastIndexOf('/') + 1))) : null,
         h('span', { class: 'name' }, path.slice(path.lastIndexOf('/') + 1))),
-      h('span', { class: 'tag dim', title: 'This file is not changed in the selection' }, 'unchanged'),
+      other
+        ? h('span', { class: 'tag dim', title: `This is the file as it is in commit ${rev} — not the newest commit of the selection (comments are off here)` }, `at ${rev.slice(0, 8)}`)
+        : h('span', { class: 'tag dim', title: 'This file is not changed in the selection' }, 'unchanged'),
       langEl,
       h('span', { class: 'spacer' }));
     const body = h('div', { class: 'file-body' }, h('div', { class: 'placeholder' }, 'Loading…'));
@@ -34,7 +43,7 @@ export function createCodeView({ onBack, comments = null }) {
     root.replaceChildren(section);
     root.hidden = false;
     let lines = null; // the file's text once loaded
-    const layer = comments && comments.attach({
+    const layer = commentable && comments.attach({
       el: section,
       header,
       body,
@@ -60,6 +69,7 @@ export function createCodeView({ onBack, comments = null }) {
       else body.replaceChildren(table(data));
       lines = data.binary ? [] : data.lines.map(htmlText);
       if (layer) layer.decorate();
+      loaded = true;
       return true;
     } catch (err) {
       if (mine !== seq) return false;
@@ -106,11 +116,15 @@ export function createCodeView({ onBack, comments = null }) {
     hide() {
       seq++;
       shown = null;
+      loaded = false;
       root.hidden = true;
       root.replaceChildren();
     },
     get shown() {
       return shown;
+    },
+    get loaded() {
+      return loaded;
     },
     get header() {
       return root.querySelector('.file-header');

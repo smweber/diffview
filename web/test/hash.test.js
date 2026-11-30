@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHash, formatHash, sameSelection } from '../js/hash.js';
 
-const EMPTY = { from: null, to: null, open: null, file: null, side: null, line: null, log: null };
+const EMPTY = { from: null, to: null, open: null, rev: null, file: null, side: null, line: null, log: null };
 
 test('an empty hash is an empty route', () => {
   assert.deepEqual(parseHash(''), EMPTY);
@@ -18,7 +18,7 @@ test('a single change omits "to"', () => {
 });
 
 test('a full route round-trips', () => {
-  const route = { from: 'kkmp', to: 'royx', open: null, file: 'src/app space.gleam', side: 'old', line: 42, log: 'mine() | @' };
+  const route = { from: 'kkmp', to: 'royx', open: null, rev: null, file: 'src/app space.gleam', side: 'old', line: 42, log: 'mine() | @' };
   const hash = formatHash(route);
   assert.equal(hash, '#from=kkmp&to=royx&file=src/app%20space.gleam&line=o42&log=mine()%20%7C%20%40');
   assert.deepEqual(parseHash(hash), route);
@@ -61,4 +61,17 @@ test('sameSelection compares from/to with "to" defaulting to "from"', () => {
   assert.ok(sameSelection({ from: null, to: null }, {}));
   assert.ok(!sameSelection({ from: 'a', to: 'b' }, { from: 'a', to: 'a' }));
   assert.ok(!sameSelection({ from: 'a', to: 'a' }, {}));
+});
+
+test('rev: the commit an opened file is shown at', () => {
+  const route = parseHash('#from=abc&open=src/a.go&rev=0123abcd&line=n7');
+  assert.equal(route.open, 'src/a.go');
+  assert.equal(route.rev, '0123abcd');
+  assert.equal(route.line, 7);
+  assert.equal(formatHash(route), '#from=abc&open=src/a.go&rev=0123abcd&line=n7');
+  // Only with an opened file, and only an id.
+  assert.equal(parseHash('#from=abc&rev=0123abcd').rev, null);
+  assert.equal(parseHash('#from=abc&open=a.go&rev=all()').rev, null);
+  assert.equal(parseHash('#from=abc&open=a.go&rev=--help').rev, null);
+  assert.equal(formatHash({ from: 'abc', rev: '0123abcd' }), '#from=abc');
 });

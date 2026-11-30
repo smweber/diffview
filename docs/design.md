@@ -1,28 +1,37 @@
 # diffview design notes
 
-Handoff document: what exists after phase 3 and the contracts later phases build on. The overall
+Handoff document: what exists after phase 4 and the contracts later work builds on. The overall
 plan (phases, UX) lives outside the repo; this file describes the code as it is.
 
 Contents: Layout · Selection · Row model · API · Live refresh · Review (comments, anchoring,
-export, `--wait`) · Security · jj conventions · Frontend (modules, DOM contract, keyboard) ·
-Build, test, run · Known gaps.
+export, `--wait`) · Symbol navigation (text search, language servers) · Security · jj conventions ·
+Frontend (modules, DOM contract, keyboard) · Build, test, run · Known gaps.
 
 ## Layout
 
     cmd/diffview/        flags + revset args, snapshot, resolve the initial selection, listen, open
                          browser; --help text; --wait (print the review, exit)
-    internal/jj/         shells out to jj: Open, Snapshot, OpID, Log, LogGraph, Resolve, Diff, FileShow, FileList
+    internal/jj/         shells out to jj: Open, Snapshot, OpID, Log, LogGraph, Resolve, Diff, FileShow, FileList;
+                         search.go: Search (`jj file search` at a revision, streamed and capped)
     internal/diff/       parse.go: git-format diff -> []File; rows.go: File -> []Row
     internal/highlight/  Chroma -> one HTML string per line; css.go generates /chroma.css
     internal/server/     server.go: routes, Host/Origin guard, JSON helpers; handlers.go: endpoints;
                          events.go: repo watcher + SSE; comments.go: review routes, the hub that
                          announces comment changes; placement.go: where each comment is now
                          (line maps through `jj diff --from --to`), for the page and the export
+                         nav.go: symbol navigation routes — language server or text search
+    internal/symbols/    pure: what a name is, whole-word occurrences, per-language definition
+                         patterns, ranking
+    internal/lsp/        conn.go: JSON-RPC 2.0 over stdio; manager.go: one language server per
+                         language, started on demand, stopped on exit; servers.go: the table;
+                         position.go: UTF-16 columns
     internal/comments/   store.go: .jj/diffview/comments.json (schema, validation, locking, atomic
                          writes, archive); export.go: the review as markdown. No jj in here.
     internal/jjtest/     NewRepo(t): small temp jj repo shared by the jj and server tests
     web/                 embedded frontend (embed.go); js/ = ES modules, test/ = node tests
     testdata/mkrepo.sh   deterministic fixture repo (its header comment lists the changes)
+    testdata/mklsprepo.sh  small fixture with a Go module and a dependency-free Gleam package,
+                         for symbol navigation with gopls / gleam lsp
 
 ## Selection
 
@@ -144,6 +153,8 @@ only thing in the server that writes to the repo**, and only on that explicit us
 
 `GET /api/events` — server-sent events, see below.
 
+`POST /api/nav/definition`, `/api/nav/references`, `/api/nav/hover` — see Symbol navigation.
+
 Review routes (shapes under Review, below): `GET /api/comments[?path=&change=]`, `POST
 /api/comments`, `PUT` / `DELETE /api/comments/{id}`, `GET` / `PUT /api/review`, `GET
 /api/review/export` (the one non-JSON answer: `text/markdown`), `POST /api/review/finish`, `POST
@@ -153,7 +164,9 @@ was already sent, or the review is not the one the page was about to finish).
 
 Also served: `/` (embedded `web/`), `/chroma.css` (generated; ends with a small override layer, see
 `highlight/css.go`). Every response has `Cache-Control: no-store` and anti-framing headers.
-`highlight.Language` gives display names: "" for plain text, "SQL" for `.sql` (PostgreSQL lexer).
+`highlight.Language` gives display names: "" for plain text, "SQL" for `.sql` (PostgreSQL lexer);
+`go.mod` / `go.sum` / `go.work` are plain text named "Go module" / "Go checksums" / "Go workspace"
+(Chroma has no lexer for them and matches `.mod` to AMPL).
 
 ## Live refresh
 
@@ -463,6 +476,254 @@ Exit codes: 0 finished (or `--help`), 1 error (not a jj workspace, bad revset, p
 closed), 2 usage, 130 interrupted. `--help` is one screen written for an agent that has never
 seen diffview (`TestHelpFitsOneScreen` pins ≤25 lines × 80 columns and what it must mention).
 
+## Symbol navigation
+
+"What is this name, where is it defined, who uses it" — answered by a language server when that
+is sound, and by a text search of the revision otherwise. Three narrow routes with one request
+and one response shape (`internal/server/nav.go`); there is no generic LSP pass-through.
+
+    POST /api/nav/definition | references | hover
+    {"rev": commit id, "path", "line" (1-based), "col", "name", "passive"?}
+    -> {"name", "engine": "text search" | "gopls" | "gleam lsp" | …, "lsp": bool,
+        "note"? (why a language server that exists for the file did not answer),
+        "retry"? (the note is about something that passes — still starting, no answer in time),
+        "hover"? (text), "items": [Item], "truncated"?}
+    Item = {"path", "line", "col", "text" (the line; cut to ~300 bytes around the name, "…" at a
+            cut; "" when external), "def"?, "weak"?, "external"?}
+
+- `rev` is the commit whose content the name was clicked in: the selection's newest commit for
+  the new side, **the first parent of its oldest change** for the old side, the code view's
+  commit there. `[a-z0-9]{1,64}`; `path` passes `comments.ValidPath`; `name` passes
+  `symbols.IsName` (letters, digits, `_` in any script; not digits alone; ≤100 bytes) — so
+  neither needs escaping anywhere. 400 otherwise.
+- `col` is the offset of the name in its line in **UTF-16 code units**. That is what a JavaScript
+  string index is and what LSP counts, so the page's index goes to the language server unchanged
+  and columns in answers come back in the same unit. Go converts only where it looks into a line
+  (`lsp.UTF16Col`, `lsp.ByteOffset`; tested with two-, three- and four-byte characters). diffview
+  offers `positionEncodings: ["utf-16"]` only; a server that answers with another is refused.
+- `passive`: the pointer merely rests on the name (the Ctrl-hover popover). A language server that
+  is not running is not started for that; one that runs is asked.
+- `def`: a definition. From a language server that is a fact; from the text search it is a line
+  matching a pattern, and the page labels it "likely definition".
+- `weak` (text search only, with `def`): the line matches only a pattern that defines in some
+  contexts — a struct field or a member of a `const (`/`var (`/`type (` block, a local binding
+  (`x :=`, `let x`), a Gleam constructor. Ranked after the strong shapes; the automatic jump
+  never goes to a weak one.
+- `external`: not a file of the revision — outside the repository (Go's standard library, the
+  module cache), or inside the directory but untracked (build output). Path and line are shown;
+  the content is never read or served.
+- Order of `items`: definitions first (strong, then weak); then the file the lookup came from,
+  its directory, the rest by path; lines ascending (`symbols.Rank`). The page groups by file in
+  that order.
+
+### Tier 1: text search (any language, any revision)
+
+`jj.Repo.Search` runs `jj --ignore-working-copy file search --revision=<rev> --line-number
+--skip-binary --pattern='regex:\bNAME\b'` (verified with jj 0.47.1; an older jj without the subcommand makes the routes answer 400 with jj's message) — the files *of that commit*, so
+the old side of a diff and older changes are searched as they were, and nothing is snapshotted.
+Considered and not used: `git grep <commit>` on `jj git root` (same speed — about 0.6 s over
+30,000 files here — but a second code path, needs git, and only for the git backend), and
+scanning the disk (wrong for every revision but the working copy). The output is read as it
+streams and jj is killed at a limit (`jj.DefaultSearchLimits`: 2,000 matching lines, 4 MB, 16 KB
+kept of any one line, 15 s); `truncated` says so. When the cap was hit, a second search for
+definition-shaped lines only (`symbols.DefinitionPattern`, ≤200 hits) makes sure a defining file
+that sorts late is still found. That one regex covers the keyword forms of every language below,
+shell `name() {` (brace on the same line) and `[export|local …] NAME=`, an assignment at column 0
+(Python, TOML, shell), Go's `NAME :=` and one-tab block members with a value, TOML `[tables]` and
+Elixir's `@attr`; it omits the shapes that would match half of every file — Go struct fields and
+typed block members, Gleam constructors, JS method shorthand and function-valued properties,
+indented TOML keys — so a definition of only those shapes can be missed in a capped search. A response carries at most 1,000 items (100 definitions).
+Results are cached per (commit id, name) — a commit never changes — 32 entries, and concurrent
+requests for the same search share one jj process: the page asks for definition, references and
+hover at once.
+
+jj prints `path:line:text` unquoted; `parseHit` splits at the first `:<digits>:`. A path that
+itself contains such a run is split wrong (the item then names a path that does not exist).
+
+Go re-checks every hit (`symbols.Occurrences`: the name not preceded or followed by a letter,
+digit or `_`) and judges definitions per language by file extension (`symbols.Definition`:
+none, weak or strong; weak shapes in *italics* below). A whole-line comment (`//`, `#`, `--`,
+`/*`, a ` * ` line of a JS doc block, per language) is never a definition.
+
+    Gleam    [pub] fn | type | const NAME; *let [assert] NAME*; *constructors* (upper-case NAME
+             alone on its line, `NAME(` at the end of a line, or `NAME(` whose first field looks
+             like a type: `Circle(radius: Float)`, `Pair(#(Int, Int))` — not `Circle(r)`)
+    Elixir   def/defp/defmacro/defguard/defdelegate NAME, defmodule/defprotocol [A.B.]NAME, @NAME
+    Go       func [(recv)] NAME, type/var/const NAME; *NAME TYPE indented* (struct fields, members
+             of type/var blocks); *`\tNAME = …`* at one tab (const/var block members — and, the
+             accepted false positive, an assignment at a function body's top level); *`\tNAME`*
+             alone (iota members); *NAME :=*
+    Python   [async] def NAME, class NAME, NAME = … at column 0
+    JS/TS    function NAME, const/let/var NAME, [export] [default] [declare] [abstract] [const]
+             class/interface/type/enum/namespace/module NAME at the start of the line (so not
+             `import type NAME`), method shorthand `NAME(args) {`, `NAME = (…) =>` / `NAME: function`
+    SQL      CREATE [OR REPLACE] [TEMP|UNIQUE|MATERIALIZED…] TABLE|VIEW|FUNCTION|INDEX|TYPE|… [schema.]NAME
+    sh/bash  NAME() {, function NAME, [export|local|declare …] NAME=
+    fish     function NAME, set [-flags] NAME
+    TOML     [a.]NAME = …, [a.NAME], [[NAME]]
+    Rust     [pub] [async|const|unsafe] fn NAME, struct/enum/trait/type/mod/const/static NAME,
+             macro_rules! NAME, *let [mut] NAME*
+
+Go's `\b` is ASCII-only, so the patterns are compiled once with a sentinel word in place of
+`NAME` and each line has the name's whole-word occurrences replaced by it before matching.
+Single-line heuristics: a definition inside a comment or string also matches, a multi-line
+declaration may not, locals of several functions all count (`x :=`).
+
+### Tier 2: language servers
+
+`internal/lsp`. `Conn` is JSON-RPC 2.0 with `Content-Length` framing: calls matched to answers by
+id, a writer goroutine fed by a queue (a server that stops reading its input cannot block a
+caller past its timeout), `$/cancelRequest` when a call's context ends, every pending call failed
+with `ErrClosed` when the server's stdout ends. Requests *from* the server are answered:
+`workspace/configuration` with a null per item, `client/registerCapability`,
+`window/workDoneProgress/create`, `window/showMessageRequest` with null, `workspace/applyEdit`
+with `applied: false`, anything else with "method not found". Notifications are dropped.
+
+`Manager` holds one server per `Spec` (`servers.go`), workspace root = repository root:
+
+    gopls                        gopls serve                           go.mod, go.work          tested end to end
+    gleam lsp                    gleam lsp                             gleam.toml               tested end to end
+    typescript-language-server   typescript-language-server --stdio    package.json, tsconfig.json, jsconfig.json,
+                                 (.ts .tsx .js .jsx .mjs .cjs .mts .cts)   deno.json[c]         untested
+    pyright                      pyright-langserver --stdio | basedpyright-langserver --stdio | pylsp
+                                 pyproject.toml, setup.py, setup.cfg, requirements.txt, Pipfile,
+                                 pyrightconfig.json                                             untested
+    rust-analyzer                rust-analyzer                         Cargo.toml               untested
+    elixir-ls                    elixir-ls | expert --stdio | nextls --stdio   mix.exs          untested
+    bash-language-server         bash-language-server start            (none)                   untested
+
+A spec is usable for a file when one of its binaries is on `PATH` (looked up once; nothing is
+installed) and one of its **project markers** (third column) is a regular file in the file's
+directory or a parent, up to the repository root (`Manager.inProject`, checked per request).
+Without a marker there is no server for the file — `ServerFor` is "", so the text search answers
+silently, as for a language with no server — and nothing is started: `gleam lsp` in a directory
+without `gleam.toml` would otherwise start, find nothing and write `build/`.
+
+- **Started on demand.** A server starts when the first non-passive request for a file of its
+  language arrives — never at startup, on page load or on hover. `--no-lsp` gives the server no
+  manager at all (`Options.LSP == nil`). The start (process + `initialize`/`initialized`) runs on
+  its own goroutine, bounded by 60 s; a request waits `StartWait` (2.5 s) for it and otherwise
+  returns `ErrStarting` — the handler falls back to text search with the note "… is still
+  starting", and the panel's **Look up again** asks afresh. A server that failed to start or died
+  is left alone for 30 s (`RetryAfter`) before another start is tried: no crash loops.
+- **Documents** are open only for the length of a request (`server.open`, reference counted):
+  `didOpen` with the bytes the handler verified (servers such as tsserver and pyright answer only
+  for opened files), `didChange` if another request in flight has it open with other content,
+  `didClose` when the last request using it is done — the page's three requests for one name
+  share one open. A document left open would be the server's copy from then on: after the file
+  changed on disk, lookups from other files got line numbers of the old copy, which the identity
+  check (below, step 3) cannot see — it compares the disk with the revision, not with what the
+  server holds. Closed, the file is the disk's again. Checked end to end for gopls and gleam lsp
+  (`TestStaleDocuments`: a file opened by one lookup, or only ever read by the server itself, gets
+  three lines added on disk; the next lookup from another file must point at the new line;
+  `TestNavGoplsAfterAnEditAndReload` does the same through the routes and `POST /api/refresh`).
+  Both servers re-read files from disk when a document is opened or closed; neither notices a
+  change to a file that stays closed while nothing is opened or closed (no file watching is
+  offered to them), which closing after every request rules out.
+- **A broken connection kills the server.** The connection ends when the server exits — or when
+  it writes something that is not the protocol (a stray line on stdout, a bad header, a message
+  over 64 MB). Either way the process group is killed at once, then reaped (the reaper goroutine
+  in `start`; `server.kill` kills a group at most once and never after the reap, when the id may
+  belong to someone else). Without that, a server that lived on after a protocol error was
+  replaced by a fresh one after `RetryAfter` and never stopped — not by `Close`, and in its own
+  process group not by Ctrl-C either. `get` also kills an entry it replaces
+  (`TestProtocolErrorKillsTheServer`).
+- **Shutdown.** `Manager.Close` (deferred in `run`, so on finish, Ctrl-C and errors alike):
+  `shutdown` request, `exit` notification, 2 s for the process to go, then SIGKILL to its process
+  group (each server runs in its own, `Setpgid`, so compilers and `go` subprocesses it spawned go
+  with it; non-Unix: the process only). Close returns when the processes are reaped. Servers also
+  get `processId`, and exit on their own when their stdin closes if diffview is killed outright.
+- **stderr** is drained into a 2 KB tail, quoted in the error when a start fails.
+
+**When a language server may answer** (`navLSP`). Servers read the disk; the reader looks at a
+revision. So, for every request:
+
+1. the file at `rev` (`jj file show`) must be byte-identical to the file on disk — read through
+   `diskFile`, which refuses anything but a regular file inside the repository (no `..`, not a
+   symlink, no symlinked directory leading out), over 4 MB, binary or not UTF-8;
+2. the name at (`line`, `col`) of that content must be the `name` the page sent
+   (`symbols.WordAt`), or the page is showing something else;
+3. after the answer, **every file it points into** is compared the same way; one that differs
+   makes the whole answer unusable (its line numbers are the disk's) and the text search answers
+   instead, with a note naming the file. A file that is not in the revision at all becomes an
+   `external` item. At most 200 files are checked per answer.
+4. every line an answer points to in the repository must **contain the name** (as a whole word) —
+   a cheap guard against a server answering from a stale copy of a file, which then names a line
+   that is now something else. A position at line 0, column 0 is exempt: that is a whole file (a
+   module). Failing it, the text search answers, with a note ("… does not mention NAME: its view of
+   the files is out of date"; `TestNavRejectsAnswersOnLinesWithoutTheName`).
+
+Any failure — no server, still starting, timeout (8 s per call), crash, an empty answer, a
+mismatch above — ends in the text search, with `note` set when there is something worth telling
+("gopls was not asked: this version of the file is not the one on disk"), and `retry` when asking
+again may help (still starting, no answer in time). Not when there is nothing to tell: no server
+for the language, no project marker, `--no-lsp`, a passive request with no server running. `TestNavThroughGopls` walks through these; `internal/lsp/e2e_test.go` talks to gopls and
+`gleam lsp` directly (module below the workspace root, non-ASCII text before the name);
+`manager_test.go` uses the test binary as a fake server that is slow, crashes mid-request,
+ignores `shutdown` and has a child process, insists on UTF-8, prints a stray line on stdout, or
+reports which documents it has open; the server package's `fakels_test.go` makes its test binary
+a server that answers with lines that do not mention the name.
+
+**Hover** is flattened to plain text (`hoverText`: MarkupContent, MarkedString or a list; code
+fence lines dropped, the code inside kept as is; prose dedented run by run — gleam passes doc
+comments on with the space after `///` — by the indentation all its non-blank lines share, so an
+indented code block in the docs keeps its shape; 16 KB at most) and the page puts it in a `<pre>`
+as a text node. The server's markdown is never rendered.
+
+**Side effects.** Language servers are other people's programs running in the user's
+repository: `gleam lsp` compiles into `build/` and writes `manifest.toml` if there is none;
+gopls writes Go's build and module caches under the home directory. diffview's own promise —
+never rewrites history or edits files itself — is unchanged, the README and `--help` say what a
+server may do, and the snapshot rule holds: nothing in navigation runs a jj command that
+snapshots (`TestOnlyRefreshWritesToTheRepo` covers the routes with and without a manager;
+`TestNavTextSearch` and `TestNavThroughGopls` count operations). Build output a server wrote is
+picked up by the *next Reload's* snapshot like any other new file unless it is ignored.
+
+### In the page (`nav.js`, pure parts in `symbols.js`)
+
+- **Gestures.** Ctrl/Cmd+click on a name in any `td.code[data-row]` (diff, either side; code
+  view), or `d` for the selected name / the name under the pointer / the caret a click left.
+  With Ctrl/Cmd held over a name it is underlined (CSS Custom Highlight API, `::highlight(nav-link)`
+  — no element is added to the cell, which the word diff and comments also work on; without the
+  API only the cursor changes) and after 350 ms a popover shows the passive hover answer: the
+  server's text, or the likeliest definition lines. Nothing happens in the line-number gutter
+  (comments), on expand bars, or without the modifier; a Ctrl/Cmd press on a name cancels the
+  text selection that press would start.
+- **Finding the word.** `caretPositionFromPoint` / `caretRangeFromPoint` gives a DOM position;
+  its offset into `cell.textContent` and `symbols.wordAt` give the name and its `col`. The pointer
+  must be inside the word's own rectangles (the caret snaps to the nearest character, also from
+  the empty space after a line).
+- **Which revision.** `locateCell` in main.js: new-side and unchanged cells → the selection's
+  newest commit and the file's path; old-side cells → the first parent of the oldest change and
+  `oldPath || path`; the code view → its own commit.
+- **A lookup** asks definition, references and hover at once and fills the panel as they arrive.
+  **Jump rule** (`jumpTarget`): exactly one *strong* definition — weak ones never count, so
+  `func Total` beside a field `Total int` still jumps, and a weak one alone (a local `lines :=`
+  in some other function) only lists —, not external, and not the line the lookup started on →
+  go there at once; otherwise only list. The panel stays open either way.
+- **Where a result is shown** (`navTarget` + `goToPlace`): a line the diff on screen has — the
+  file is in the selection and the commit is that side's — is shown *in the diff* (the row is
+  dug out of a collapsed run), on that side; anything else in the code view at the commit of the
+  lookup. One rule for definitions and list clicks. The target line flashes.
+- **History.** Before leaving, the current entry is rewritten with the exact position; the
+  target is a pushed entry that names the target line. Back returns to the origin with its top
+  row under the header (the sub-row offset is not kept).
+- **Panel**: `aside#nav`, a second grid row of `#layout` in the main column only, so the sidebar
+  and the review drawer keep their full height beside it; `min(38vh, 340px)` tall, its list
+  scrolls. Sections: *What it is* (hover), *Definition* / *Likely definitions*, *References* /
+  *All occurrences*, each with the engine chip (`.nav-engine.lsp|.text`) and note of its own
+  answer. Rows are buttons (`button.nav-row`, arrow keys move between them); external ones are
+  not; a weak text-search definition carries a "member or local" tag. **Look up again** shows only
+  when an answer has `retry` or a request failed — not for "not the one on disk" or "found
+  nothing", which asking again cannot change. Snippets and hover use the code's tab size (4).
+  Esc closes the popover, then the panel, then the code view. A new selection closes it.
+- **Narrow windows** (≤900px, where the review drawer floats over the main column): while the
+  panel is open the drawer ends where the panel begins (`bottom: var(--nav-height)`), so neither
+  covers the other's controls.
+- **Code view at another commit**: `open=<path>&rev=<commit>` in the hash. Its header shows
+  "at <commit>" instead of "unchanged", and it takes no comments (a comment's anchor is the
+  selection's newest commit).
+
 ## Security
 
 - Binds 127.0.0.1 only. Default port: derived from the repo root (`defaultPort`: FNV hash into
@@ -478,6 +739,14 @@ seen diffview (`TestHelpFitsOneScreen` pins ≤25 lines × 80 columns and what i
   preflight this server never answers. That includes `POST /api/refresh`. Bodies are capped at
   1 MB; ids are server-generated; refs and commits are restricted to `[a-z0-9]` before any of them
   reaches a revset.
+- The navigation routes may start a process, so they are POST with `Content-Type:
+  application/json` through `readJSON` too (1 MB cap). What they start is a fixed command line
+  from the built-in table — nothing from the request reaches an argv except the commit id,
+  the path as a fileset literal and the name inside a regex, each validated to a character set
+  that needs no escaping. Files are read from disk only for paths inside the repository that are
+  regular files and reach it through no symlink (`diskFile`), and only to compare them with a
+  revision and quote one line; nothing outside the repository is read by diffview itself.
+  Hover text, snippets, paths and notes reach the DOM as text nodes.
 - Anti-framing headers and `Cache-Control: no-store` on everything.
 - User-controlled text reaches the DOM as text nodes / attributes only; revsets and paths reach jj
   as single argv entries (see below).
@@ -522,6 +791,8 @@ review drawer, a fourth grid column; floats over the diff under 900px); `footer#
     js/reviewpanel.js  the drawer: list, overall comment, Copy / Finish / Discard
     js/toast.js      toast (with an action, e.g. Undo); the app's confirm / message dialog;
                      copy to clipboard with a select-it-yourself dialog as fallback
+    js/nav.js        symbol navigation: the word under the pointer, Ctrl-hover popover, the
+                     results panel (#nav)
     pure, tested with node --test:
     js/collapse.js   gaps, split pairing, changeBlocks     js/worddiff.js  word-level ranges
     js/tree.js       buildTree (roll-up, chain folding), flatten
@@ -533,6 +804,8 @@ review drawer, a fourth grid column; floats over the diff under 900px); `footer#
     js/anchor.js     comment helpers: htmlText, quotes, placeDraft / locateUnique (drafts only —
                      saved comments are placed by the server), groupComments
     js/drafts.js     unsaved-draft store (collapse.js also has `uncover`, used for comments)
+    js/symbols.js    isName, wordAt, firstWord, occurrences / markParts, groupByFile,
+                     jumpTarget, navTarget
 
 All user-controlled text (descriptions, paths, bookmarks, jj errors, revsets) goes into the DOM as
 text nodes or attributes via `h()`; `innerHTML` is used only for the server's highlighted lines.
@@ -566,8 +839,16 @@ says so; the fold row is at the very end of the list, also below a listed root.
 The current file is explicit state in `diffpane.js`, not derived from the scroll position each
 time (in a diff too short to scroll, or at the end of a long one, the file just navigated to
 cannot reach the top). It is set by `j`/`k`, `n`/`p`, a tree click, the finder and the URL, and by
-scrolling only when the reader scrolls (wheel, touch, scroll keys, scrollbar drag — not scrolls the
-page caused, nor the browser's adjustment when content loads above). `v`, `x`, `e` act on it; it
+any scrolling (`track` in diffpane.js, once per frame): it becomes the file under the sticky
+header. One exception: a file that was gone to but sits below the header because the pane is
+scrolled to the bottom stays current unless the reader's own input (wheel, touch, scroll keys,
+scrollbar drag, within 1.5 s) moved the pane. The browser's adjustment when content loads above
+keeps the same file under the header and so changes nothing. `pane.position()` runs `track`
+first and measures the live scroll position, so the history entry rewritten just before a jump
+(`goToPlace`) names the file *and* the line under the header even if the last scroll frame has
+not run yet. (Before, a scroll the pane did not attribute to the reader — a script's
+`scrollIntoView`, setting `scrollTop` — left the current file behind; the entry then named that
+file without a line, and Back went to the top of its section.) `v`, `x`, `e` act on it; it
 carries `section.file.current` (accent edge on the header) and the tree highlight.
 
 ### Comments in the page
@@ -607,9 +888,14 @@ toggles, wrap, expansion, Whole file and Reload.
 - **Server gone / review sent elsewhere.** Any request that gets no answer at all switches the page
   to one full-page notice ("diffview has exited" with `--wait`, "diffview is not running"
   otherwise; Try again reloads once the server answers) instead of per-button "Failed to fetch"
-  errors; any 409 with `finished` switches it to "Review sent". A tab asks `GET /api/review` when
-  it becomes visible, since a hidden tab holds no event stream (`serverEvents` in api.js, `showGone`
-  in main.js).
+  errors; any 409 with `finished` switches it to "Review sent". It also comes by itself: when the
+  event stream of a visible tab breaks (`onLost` in events.js — not when the page closes it for a
+  hidden tab), `checkServer` in api.js waits 0.5 s, then probes `GET /api/review` and shows the
+  notice only if nothing answers and the page is not being left (`leaving`, set on
+  pagehide/beforeunload) — so a reload never flashes it, and a stopped server is reported within
+  about a second while the tab is in front. The stream is stopped behind the notice. A tab asks
+  `GET /api/review` when it becomes visible, since a hidden tab holds no event stream
+  (`serverEvents` in api.js, `showGone` in main.js).
 - **Drafts** (`localStorage diffview.drafts`, drafts.js): every editor with text, keyed by repo
   root + what it is on (so two repos that end up on one port do not see each other's); restored
   once per page load, so a reload brings the editors back. Tabs follow each other through the
@@ -635,9 +921,9 @@ toggles, wrap, expansion, Whole file and Reload.
 
 ### URL hash
 
-    #from=<ref>&to=<ref>&open=<path>&file=<path>&line=n42&log=<revset>
+    #from=<ref>&to=<ref>&open=<path>&rev=<commit>&file=<path>&line=n42&log=<revset>
 
-A ref is a change id, or a commit id for a divergent change. `to` is omitted for a single change. `open` = unchanged file shown in the code view (at `to`).
+A ref is a change id, or a commit id for a divergent change. `to` is omitted for a single change. `open` = file shown in the code view: at `to`, or at `rev` (an id, `[a-z0-9]{1,64}`) when symbol navigation opened it at another commit.
 `file` + `line` = the diff file under the sticky header and the first row showing there (`n` = new
 side, `o` = old side); with `open`, `line` is the code view's top line. `log` = the revset typed in
 the change list (omitted for the default). Values are percent-encoded, `/` left readable.
@@ -668,10 +954,23 @@ selections, lost on page reload).
     v       toggle viewed (collapses)         x       collapse / expand the current file
     e       whole file / changes only         u / s   unified / split
     c       comment (pointer line / hunk end) m       review drawer
+    d       definition / uses of the selected name, or the one under the pointer
+            (Ctrl/Cmd+click a name does the same; Ctrl/Cmd held over one shows what it is)
     w       wrap                              b       sidebar
     r       reload                            ?       help
-    Esc     close an overlay; leave the code view; dismiss the notice
+    Esc     close an overlay; close the symbol popover, then the panel; leave the code view;
+            dismiss the notice
     in a comment editor: Ctrl/Cmd+Enter saves, Esc cancels (asks if there is unsaved text)
+
+**Paging keys** (PageUp/PageDown, Space/Shift+Space, Home/End, ↑/↓) are not shortcuts; the
+browser scrolls the focused scroller with them. With the focus on nothing (`<body>` — after Esc,
+a closed panel or dialog) that would be nothing, since the code scrolls in `#main`; so then, and
+only then (no overlay open, not `blocked()`), `help.js` scrolls `#main` itself (`pageKey` in
+shortcuts.js; a page is 87.5% of the pane less 40px, a line 40px). Anything focused — a box, a
+button, the finder, a dialog, the symbol list, the drawer — keeps its keys. The `?` overlay names
+them in one line under the table (a row of five key caps widened the key column). End keeps
+pinning to the bottom for up to a second while lazily loaded files below grow, and stops at the
+reader's first input (wheel, touch, pointer, key).
 
 Shortcuts are ignored while focus is in a text input, with Meta, and with Ctrl alone. Alt (with or
 without Ctrl, i.e. AltGr / macOS Option) is accepted when the key it produced is punctuation in
@@ -743,10 +1042,15 @@ come from Chroma's `github` / `github-dark` styles, scoped under `.code`.
     go vet ./... && go test -race -count=1 ./...   # jj-backed tests skip if jj is missing
     node --test 'web/test/*.test.js'
     testdata/mkrepo.sh <new-dir> && cd <new-dir> && diffview --no-open '@---::@'
+    testdata/mklsprepo.sh <new-dir> && cd <new-dir> && diffview --no-open @     # gopls, gleam lsp
     diffview --wait --no-open @-              # the agent flow; the review comes out of stdout
 
 `cmd/diffview/main_test.go` builds the binary and runs `--wait` end to end against a temp repo
 (finish over HTTP, stdout must be exactly the review; SIGINT must print nothing and exit 130).
+
+`go test` needs a jj that has `jj file search` (0.47.1 does). The gopls and gleam tests skip without the binary
+and use no network (`GOPROXY=off`, fixtures without dependencies); they do write to Go's and
+Gleam's caches, and `gleam lsp` to `build/` inside the test's temp directory.
 
 Go code: standard library + Chroma only, gofmt, small files, comments explain why.
 
@@ -793,5 +1097,33 @@ Go code: standard library + Chroma only, gofmt, small files, comments explain wh
 - Undo of a delete restores the same comment only within 2 minutes and only through the process
   that deleted it (the page's toast lasts 6 s, so in practice always).
 - Drafts are per browser origin: they are lost if diffview comes up on another port.
-- No symbol navigation yet (phase 4).
-- No symbol navigation yet (phase 4).
+- Symbol navigation, text search: single-line pattern heuristics, no scopes (every `x :=` is a
+  weak "likely definition" of `x`, as is a Go assignment at one tab; a name in a comment is an
+  occurrence; a definition inside a string or a block comment's inner line can match); names are letters, digits
+  and `_` only, so Elixir's `valid?`, a shell's `my-func` and TOML's `my-key` are looked up by
+  their word parts; file types are told by extension only (a script without one has no
+  definition patterns); a path containing `:<digits>:` is split wrong in the results.
+- Symbol navigation, language servers: only gopls and `gleam lsp` are tested; the other table
+  entries are command lines from documentation. There is no per-user configuration of servers,
+  settings or initialization options. A server is used only when the viewed file *and* every
+  file in its answer are identical on disk and in the revision — in practice the newest change
+  of a selection ending at `@`, right after a Reload; an agent editing files in the background
+  quietly turns answers into text search until the next Reload. The first lookup in a language
+  often falls back ("still starting"); **Look up again** asks afresh. A server is used only
+  inside a project of its language (marker file); a loose script gets the text search. Opening
+  and closing the document on every request costs the server a re-check each time.
+- Results outside the repository (standard library, dependencies; also untracked files such as
+  build output) are listed with path and line but cannot be opened: diffview serves no file
+  content from outside the revision.
+- The old side of a merge change is searched at its *first* parent only.
+- The code view at a commit other than the selection's newest (`rev=` in the URL) takes no
+  comments, and the file tree does not show such a file.
+- Back after a jump restores the top row, not the exact pixel offset. The panel has a fixed
+  height and is not kept across a page reload.
+- The Ctrl-hover underline needs the CSS Custom Highlight API (current Chrome, Safari and
+  Firefox have it); a browser without it only shows the pointer cursor. On macOS use Cmd (Ctrl+click is the
+  context menu).
+- `gleam lsp` writes `build/` (and `manifest.toml` if missing) into the repository; if that is
+  not ignored, the next Reload snapshots it into `@`.
+- The page's navigation code (`nav.js`) is exercised only against a DOM stub outside the repo
+  and by hand in a browser; its pure helpers are tested (`web/test/symbols.test.js`).

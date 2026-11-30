@@ -170,6 +170,12 @@ button.danger { color: var(--st-del); }
 #sidebar-resizer { grid-column: 2; }
 #review { grid-column: 4; }
 #main { grid-column: 3; overflow: auto; min-width: 0; padding: 0 12px 40vh; position: relative; }
+/* Two rows: the code, and under it — in the main column only, so it works
+   with the sidebar and the review drawer open — the symbol panel. */
+#layout { grid-template-rows: minmax(0, 1fr) auto; }
+#sidebar, #sidebar-resizer, #review { grid-row: 1 / span 2; }
+#main { grid-row: 1; }
+#nav { grid-column: 3; grid-row: 2; }
 #files, #codeview { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
 body.loading #files { opacity: .6; transition: opacity .15s .2s; }
 
@@ -992,6 +998,123 @@ body.resizing { user-select: none; cursor: col-resize; }
 .tree-row .badge { width: 16px; height: 16px; font-size: 10px; line-height: 16px; }
 .tree-row .cmt-count { min-width: 16px; padding: 0 4px; font-size: 10px; line-height: 14px; }
 
+/* ---- symbol navigation: link underline, popover, panel ---- */
+
+:root { --nav-mark: #fff3b0; --nav-flash: rgba(255, 213, 0, .35); }
+@media (prefers-color-scheme: dark) {
+  :root { --nav-mark: #5c4a00; --nav-flash: rgba(210, 153, 34, .35); }
+}
+/* The name under the pointer while Ctrl/Cmd is held (CSS highlight: no
+   element is added to the code). */
+::highlight(nav-link) { color: var(--accent); text-decoration: underline; }
+body.nav-armed section.file td.code { cursor: pointer; }
+/* The line a lookup went to. */
+@keyframes nav-flash { from { background-color: var(--nav-flash); } to { background-color: transparent; } }
+section.file td.code.nav-target { animation: nav-flash 2.4s ease-out; box-shadow: inset 3px 0 0 var(--st-mod); }
+
+.nav-engine {
+  flex: none;
+  padding: 0 6px;
+  font: 600 10px/16px var(--sans);
+  letter-spacing: .03em;
+  white-space: nowrap;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  color: var(--fg-muted);
+  cursor: help;
+}
+.nav-engine.lsp { color: var(--st-add); border-color: var(--st-add); }
+.nav-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-style: italic; color: var(--fg-muted); }
+/* Tabs as wide as in the code (table.diff). */
+.nav-hover { margin: 0; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); tab-size: 4; }
+.nav-code { font: 12px/18px var(--mono); white-space: pre; tab-size: 4; }
+.nav-code mark { background: var(--nav-mark); color: inherit; border-radius: 2px; }
+
+.nav-pop {
+  position: fixed;
+  z-index: 18;
+  max-width: min(640px, calc(100vw - 16px));
+  max-height: 50vh;
+  overflow: hidden;
+  padding: 6px 10px 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .28);
+  pointer-events: none; /* it must never take the click meant for the name */
+}
+.nav-pop-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.nav-pop-def { display: flex; flex-direction: column; margin-bottom: 4px; min-width: 0; }
+.nav-pop-def .nav-code { overflow: hidden; text-overflow: ellipsis; }
+.nav-pop-where { font: 11px var(--mono); color: var(--fg-muted); }
+.nav-pop-foot { margin-top: 4px; font-size: 11px; color: var(--fg-muted); }
+
+#layout { --nav-height: min(38vh, 340px); }
+#nav {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: var(--nav-height);
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -4px 12px rgba(0, 0, 0, .08);
+}
+#nav .panel-head { flex: none; gap: 8px; padding: 3px 4px 3px 10px; }
+#nav .nav-title { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+#nav .nav-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px var(--mono); }
+#nav .nav-again { flex: none; font-size: 11px; padding: 0 8px; }
+#nav .nav-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 0 10px; }
+#nav .nav-sec-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+#nav .nav-sec:first-child .nav-sec-head { border-top: 0; }
+#nav .nav-sec-title { flex: none; font-size: 12px; font-weight: 600; }
+#nav .nav-sec-head .count { flex: none; font-size: 11px; color: var(--fg-muted); }
+#nav .nav-sec > .nav-hover { padding: 6px 10px; max-height: 9.5em; overflow: auto; }
+#nav .nav-msg { padding: 6px 10px; font-size: 12px; color: var(--fg-muted); }
+#nav .nav-msg.error { color: var(--st-del); }
+#nav .nav-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 1px;
+  font: 600 12px var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+}
+#nav .nav-file bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#nav .nav-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 10px 0 6px;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+}
+#nav button.nav-row:hover { background: var(--bg-hover); }
+#nav button.nav-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#nav .nav-row.picked { background: var(--sel-bg); border-left-color: var(--accent); }
+#nav .nav-ln { flex: none; min-width: 5ch; text-align: right; font: 12px/18px var(--mono); color: var(--fg-muted); }
+#nav .nav-row .nav-code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#nav .nav-row .tag { flex: none; }
+#nav .nav-row.external { color: var(--fg-muted); cursor: default; }
+#nav .nav-ext { font-size: 12px; font-style: italic; }
+
 /* ---- overlays: finder and help ---- */
 
 .overlay {
@@ -1107,6 +1230,8 @@ button.help-hint:hover { color: var(--fg); background: var(--bg-hover); }
   box-shadow: 0 4px 14px rgba(0, 0, 0, .2);
 }
 .pill button { border-radius: 999px; border-color: var(--accent); color: var(--accent); padding: 1px 12px; }
+/* Above the symbol panel when that is open. */
+body:has(#nav:not([hidden])) .pill { bottom: calc(min(38vh, 340px) + 36px); }
 /* Clear of the review drawer's buttons when it is open. */
 body:has(#review:not([hidden])) .pill { right: 360px; }
 
@@ -1131,6 +1256,10 @@ body:has(#review:not([hidden])) .pill { right: 360px; }
     box-shadow: -6px 0 18px rgba(0, 0, 0, .2);
   }
   body:has(#review:not([hidden])) .pill { right: 20px; bottom: 96px; }
+  /* With the symbol panel open the drawer ends where the panel begins, so
+     neither covers the other (the panel's close button and notes are at
+     its right end, under the drawer otherwise). */
+  #layout:has(#nav:not([hidden])) #review { bottom: var(--nav-height); }
 }
 @media (max-width: 700px) {
   #topbar { gap: 8px; padding: 6px 8px; }

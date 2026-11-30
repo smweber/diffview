@@ -31,9 +31,13 @@ export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onSt
   // The current file is a piece of state, not something read off the scroll
   // position each time: in a diff too short to scroll, or at the end of a
   // long one, the file the reader just went to cannot reach the top of the
-  // pane. j/k, n/p, the tree, the finder and the URL set it; scrolling sets
-  // it only when it is the reader who scrolls (not a scroll we caused, nor
-  // the browser adjusting for content that loaded above).
+  // pane. j/k, n/p, the tree, the finder and the URL set it. Scrolling —
+  // any scrolling: wheel, keys, scrollbar, or a script — moves it to the
+  // file under the header (track), with one exception: a file that was
+  // gone to but sits below the header because the pane is scrolled to the
+  // bottom stays current, unless the reader's own input moved the pane.
+  // (The browser's adjustment for content loading above keeps the same
+  // file under the header, so it changes nothing.)
   let currentView = null;
   let lastInput = 0;
   let dragging = false;
@@ -71,16 +75,27 @@ export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onSt
     if (SCROLL_KEYS.has(ev.key)) noteInput();
   });
 
+  // track makes the current file follow the scroll position (see above).
+  // Run once per frame while scrolling, and on demand before the position
+  // is written down (a history entry about to be left).
+  function track() {
+    if (filesEl.hidden || views.length === 0) return;
+    const under = views[scrollIndex()] || null;
+    if (under === currentView) return;
+    const byReader = dragging || Date.now() - lastInput < USER_SCROLL_MS;
+    if (byReader) lastInput = Date.now(); // momentum keeps it the reader's scroll
+    const atBottom = mainEl.scrollTop + mainEl.clientHeight >= mainEl.scrollHeight - 1;
+    const parkedBelow = currentView && currentView.el.getBoundingClientRect().top > paneTop() + 1 && atBottom;
+    if (byReader || !parkedBelow) setCurrent(under);
+  }
+
   let framePending = false;
   mainEl.addEventListener('scroll', () => {
     if (framePending) return;
     framePending = true;
     requestAnimationFrame(() => {
       framePending = false;
-      if (!filesEl.hidden && (dragging || Date.now() - lastInput < USER_SCROLL_MS)) {
-        lastInput = Date.now(); // momentum keeps it the reader's scroll
-        setCurrent(views[scrollIndex()] || null);
-      }
+      track();
       onScroll();
     });
   }, { passive: true });
@@ -157,8 +172,11 @@ export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onSt
 
   // position describes where the reader is, for the URL and for reloads:
   // {path, row, side, line, offset} (the last four absent when no row of
-  // the current file is under its header), or null at the very top.
+  // the current file is under its header), or null at the very top. It is
+  // measured now, from the live scroll position (track first: the last
+  // scroll event's frame may not have run yet).
   function position() {
+    track();
     const view = current();
     if (!view) return null;
     const under = views[scrollIndex()];

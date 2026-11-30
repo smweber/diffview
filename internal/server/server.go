@@ -16,6 +16,7 @@ import (
 	"diffview/internal/comments"
 	"diffview/internal/highlight"
 	"diffview/internal/jj"
+	"diffview/internal/lsp"
 	"diffview/web"
 )
 
@@ -38,6 +39,10 @@ type Options struct {
 	// review was empty); its .md sits beside it.
 	Wait     bool
 	OnFinish func(markdown, archive string)
+	// LSP answers symbol navigation through language servers where it
+	// can; nil (--no-lsp) leaves it all to the text search. The caller
+	// owns it and closes it.
+	LSP *lsp.Manager
 }
 
 const (
@@ -60,6 +65,10 @@ type Server struct {
 	// checkStore.
 	stampMu sync.Mutex
 	stamp   string
+	// Symbol navigation (nav.go): the language servers, if any, and the
+	// text searches already made.
+	lsp      *lsp.Manager
+	searches searchCache
 	// Line maps between commits, for placing comments (placement.go).
 	places     placeCache
 	wait       bool
@@ -81,7 +90,7 @@ func build(repo *jj.Repo, opts Options) *Server {
 	if opts.ScanInterval == 0 {
 		opts.ScanInterval = DefaultScanInterval
 	}
-	s := &Server{repo: repo, from: opts.From, to: opts.To, wait: opts.Wait, onFinish: opts.OnFinish, done: make(chan struct{})}
+	s := &Server{repo: repo, from: opts.From, to: opts.To, wait: opts.Wait, onFinish: opts.OnFinish, done: make(chan struct{}), lsp: opts.LSP}
 	s.watch = newWatcher(repo, opts.PollInterval, opts.ScanInterval)
 	if repo != nil {
 		// The workspace's own .jj: with several workspaces, each has its
@@ -102,6 +111,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/tree", s.handleTree)
 	mux.HandleFunc("POST /api/refresh", s.handleRefresh)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
+	mux.HandleFunc("POST /api/nav/definition", s.handleNav("definition"))
+	mux.HandleFunc("POST /api/nav/references", s.handleNav("references"))
+	mux.HandleFunc("POST /api/nav/hover", s.handleNav("hover"))
 	mux.HandleFunc("GET /api/comments", s.review(s.handleComments))
 	mux.HandleFunc("POST /api/comments", s.review(s.handleCommentCreate))
 	mux.HandleFunc("PUT /api/comments/{id}", s.review(s.handleCommentUpdate))

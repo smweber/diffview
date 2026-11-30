@@ -3,7 +3,7 @@
 // in shortcuts.js.
 import { h } from './dom.js';
 import { prefs } from './prefs.js';
-import { SHORTCUTS, hintGroups, keyFor, keyMap, shortcutAction } from './shortcuts.js';
+import { PAGE_KEYS_HELP, SHORTCUTS, hintGroups, keyFor, keyMap, pageKey, shortcutAction } from './shortcuts.js';
 
 const KEY_NAMES = { Escape: 'Esc' };
 const keyCap = (key) => h('kbd', {}, KEY_NAMES[key] || key);
@@ -18,8 +18,9 @@ export function withKey(text, action) {
 
 // initKeys installs the keydown handler and builds the overlay and hint
 // bar. `actions` maps action names (shortcuts.js) to functions; `blocked()`
-// is true while another overlay owns the keyboard.
-export function initKeys(actions, { blocked = () => false } = {}) {
+// is true while another overlay owns the keyboard. `scroller` is the
+// element the paging keys scroll when the focus is on nothing (body).
+export function initKeys(actions, { blocked = () => false, scroller = null } = {}) {
   const map = keyMap();
   const hintsEl = document.getElementById('hints');
 
@@ -32,7 +33,8 @@ export function initKeys(actions, { blocked = () => false } = {}) {
   const box = h('div', { class: 'help', role: 'dialog', 'aria-label': 'Keyboard shortcuts' },
     h('div', { class: 'help-head' }, h('h2', {}, 'Keyboard shortcuts'), closeBtn),
     table,
-    h('p', { class: 'help-note' }, 'In the change list, click selects one change and shift-click extends to a range; older immutable changes are under "Immutable history" at its end. To comment, click a line number (drag or shift-click for several lines); in the editor Ctrl+Enter saves and Esc cancels. Shortcuts are off while typing in a box.'),
+    h('p', { class: 'help-note' }, PAGE_KEYS_HELP),
+    h('p', { class: 'help-note' }, 'In the change list, click selects one change and shift-click extends to a range; older immutable changes are under "Immutable history" at its end. To comment, click a line number (drag or shift-click for several lines); in the editor Ctrl+Enter saves and Esc cancels. Ctrl+click (Cmd+click on a Mac) a name in the code to go to its definition and list its uses; holding Ctrl/Cmd over a name shows what is known about it. Shortcuts are off while typing in a box.'),
     h('label', { class: 'check' }, showHints, ' Show the shortcut hints along the bottom'));
   const overlay = h('div', { class: 'overlay', hidden: true }, box);
   document.body.append(overlay);
@@ -72,6 +74,49 @@ export function initKeys(actions, { blocked = () => false } = {}) {
       h('span', { class: 'hint' }, keyCaps(g.keys), ' ' + g.hint))),
     helpHint);
   applyHints(prefs.get('hints', '1') !== '0');
+
+  // Paging keys with the focus on nothing: scroll the code. Anything that
+  // has the focus — a box, a button, the finder, a dialog, the symbol
+  // list, the review drawer — keeps its keys; so does an open overlay.
+  document.addEventListener('keydown', (ev) => {
+    if (!scroller || ev.defaultPrevented) return;
+    const t = ev.target;
+    if (t !== document.body && t !== document.documentElement && t !== null) return;
+    const move = pageKey(ev);
+    if (!move || !overlay.hidden || blocked() || document.querySelector('.overlay:not([hidden])')) return;
+    ev.preventDefault();
+    const page = Math.max(40, scroller.clientHeight * 0.875 - 40); // keep a little in view, as browsers do
+    if (move.to === 'bottom') toBottom();
+    else if (move.to) scroller.scrollTop = 0;
+    else scroller.scrollTop += move.page ? move.page * page : move.line * 40;
+  });
+
+  // toBottom is End. Files below load and grow after the scroll (the diff
+  // fetches rows as sections come near the viewport), so one jump to the
+  // bottom lands short of it: keep pinning to the bottom for up to a
+  // second while the content grows — until the reader does anything.
+  function toBottom() {
+    scroller.scrollTop = scroller.scrollHeight;
+    const until = performance.now() + 1000;
+    let stopped = false;
+    const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const stop = () => {
+      stopped = true;
+      for (const type of inputs) window.removeEventListener(type, stop, true);
+    };
+    // Registered after this keydown has passed: its own event cannot stop it.
+    setTimeout(() => {
+      if (!stopped) for (const type of inputs) window.addEventListener(type, stop, { capture: true, passive: true });
+    }, 0);
+    const pin = () => {
+      if (stopped) return;
+      if (performance.now() > until) return stop();
+      const bottom = scroller.scrollHeight - scroller.clientHeight;
+      if (scroller.scrollTop < bottom - 1) scroller.scrollTop = bottom;
+      requestAnimationFrame(pin);
+    };
+    requestAnimationFrame(pin);
+  }
 
   document.addEventListener('keydown', (ev) => {
     const action = shortcutAction(ev, map);
