@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"diffview/internal/diff"
-	"diffview/internal/highlight"
-	"diffview/internal/jj"
+	"github.com/smweber/diffview/internal/diff"
+	"github.com/smweber/diffview/internal/highlight"
+	"github.com/smweber/diffview/internal/jj"
 )
 
 const defaultLogLimit = 500

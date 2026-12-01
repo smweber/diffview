@@ -15,9 +15,12 @@ Or download the archive for your system from the
 [latest release](https://github.com/smweber/diffview/releases/latest) (Linux and macOS, amd64 and
 arm64), unpack it and put `diffview` somewhere on your `PATH`.
 
-Or build it from a clone (needs Go):
+Or build it yourself (needs Go):
 
-    go install ./cmd/diffview        # or: go build -o diffview ./cmd/diffview
+    go install github.com/smweber/diffview/cmd/diffview@latest
+    go install ./cmd/diffview        # from a clone; or: go build -o diffview ./cmd/diffview
+
+`diffview --version` says which build you have.
 
 Needs `jj` on `PATH` (developed against 0.47.1; symbol search uses `jj file search`). Language servers are
 optional; see *Going to a definition*.

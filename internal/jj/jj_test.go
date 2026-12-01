@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"diffview/internal/jjtest"
+	"github.com/smweber/diffview/internal/jjtest"
 )
 
 var ctx = context.Background()

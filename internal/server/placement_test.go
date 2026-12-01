@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"diffview/internal/comments"
-	"diffview/internal/jj"
-	"diffview/internal/jjtest"
+	"github.com/smweber/diffview/internal/comments"
+	"github.com/smweber/diffview/internal/jj"
+	"github.com/smweber/diffview/internal/jjtest"
 )
 
 // workRepo is the jjtest repo with one more change on top, "work", which

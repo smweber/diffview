@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"diffview/internal/jjtest"
+	"github.com/smweber/diffview/internal/jjtest"
 )
 
 func TestParseHit(t *testing.T) {

@@ -13,10 +13,10 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"diffview/internal/comments"
-	"diffview/internal/jj"
-	"diffview/internal/lsp"
-	"diffview/internal/symbols"
+	"github.com/smweber/diffview/internal/comments"
+	"github.com/smweber/diffview/internal/jj"
+	"github.com/smweber/diffview/internal/lsp"
+	"github.com/smweber/diffview/internal/symbols"
 )
 
 // Symbol navigation: where is the name under the pointer defined, where

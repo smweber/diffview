@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"diffview/internal/diff"
-	"diffview/internal/jj"
-	"diffview/internal/jjtest"
+	"github.com/smweber/diffview/internal/diff"
+	"github.com/smweber/diffview/internal/jj"
+	"github.com/smweber/diffview/internal/jjtest"
 )
 
 // testHandler serves the jjtest repo with the working copy snapshotted and

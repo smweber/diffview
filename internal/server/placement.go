@@ -8,9 +8,9 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"diffview/internal/comments"
-	"diffview/internal/diff"
-	"diffview/internal/jj"
+	"github.com/smweber/diffview/internal/comments"
+	"github.com/smweber/diffview/internal/diff"
+	"github.com/smweber/diffview/internal/jj"
 )
 
 // Placement is where a comment shows in a selection. The server works it

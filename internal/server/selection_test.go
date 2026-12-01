@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"diffview/internal/jj"
-	"diffview/internal/jjtest"
+	"github.com/smweber/diffview/internal/jj"
+	"github.com/smweber/diffview/internal/jjtest"
 )
 
 func jjIn(t *testing.T, dir string, args ...string) string {

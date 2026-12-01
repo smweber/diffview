@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"diffview/internal/comments"
-	"diffview/internal/jjtest"
+	"github.com/smweber/diffview/internal/comments"
+	"github.com/smweber/diffview/internal/jjtest"
 )
 
 func TestParseArgsMixesFlagsAndRevsets(t *testing.T) {
@@ -124,6 +124,27 @@ func TestHelpFitsOneScreen(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^\s+-[a-z]`).FindString(help); m != "" {
 		t.Errorf("a flag is listed with a single dash: %q", m)
 	}
+}
+
+// --version works anywhere (no jj repo needed) and prints one line: the
+// release build's tag when there is one.
+func TestVersion(t *testing.T) {
+	check := func(want string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"--version"}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Errorf("exit %d, stderr %q", code, stderr.String())
+		}
+		got := stdout.String()
+		if !strings.HasPrefix(got, "diffview "+want) || strings.Count(got, "\n") != 1 {
+			t.Errorf("stdout = %q, want one line starting %q", got, "diffview "+want)
+		}
+	}
+	check("") // whatever this build is: a version, or "dev"
+	old := version
+	defer func() { version = old }()
+	version = "v1.2.3"
+	check("v1.2.3\n")
 }
 
 func TestUsageErrors(t *testing.T) {

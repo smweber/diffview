@@ -13,14 +13,15 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
 
-	"diffview/internal/comments"
-	"diffview/internal/jj"
-	"diffview/internal/lsp"
-	"diffview/internal/server"
+	"github.com/smweber/diffview/internal/comments"
+	"github.com/smweber/diffview/internal/jj"
+	"github.com/smweber/diffview/internal/lsp"
+	"github.com/smweber/diffview/internal/server"
 )
 
 // help is everything `diffview --help` prints. It is written for someone —
@@ -29,7 +30,7 @@ import (
 const help = `diffview - review jj (Jujutsu) diffs in a local web page, with line comments
 Run it inside a jj workspace. Arguments are jj revsets, not git refs.
 
-usage: diffview [flags] [revset...]
+usage: diffview [flags] [revset...]  |  diffview --version
   diffview                 the working-copy change (@)
   diffview @-              one change
   diffview 'trunk()..@'    a range as one diff (must be contiguous)
@@ -53,6 +54,34 @@ Opens a browser via open/xdg-open and always prints the URL. Never rewrites
 history or edits files itself; review comments are stored under .jj/diffview/.
 `
 
+// version is the release this binary was built as: the tag, set by the
+// release build (-ldflags "-X main.version=v1.2.3", see
+// .github/workflows/release.yml). Other builds fall back on what the Go
+// toolchain recorded (buildVersion).
+var version = ""
+
+// buildVersion is what --version prints: the release tag, or for a
+// `go install module@version` build that module version, or "dev" with the
+// commit a local build was made from when Go knows it.
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" && len(s.Value) >= 12 {
+			return "dev (" + s.Value[:12] + ")"
+		}
+	}
+	return "dev"
+}
+
 // Exit codes.
 const (
 	exitOK          = 0
@@ -75,6 +104,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	wait := fs.Bool("wait", false, "")
 	scan := fs.Duration("scan-interval", server.DefaultScanInterval, "")
 	noLSP := fs.Bool("no-lsp", false, "")
+	showVersion := fs.Bool("version", false, "")
 	revsets, err := parseArgs(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, help)
@@ -84,6 +114,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		msg := strings.Replace(err.Error(), "flag provided but not defined: -", "unknown flag: --", 1)
 		fmt.Fprintf(stderr, "diffview: %s\nsee diffview --help\n", msg)
 		return exitUsage
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, "diffview", buildVersion())
+		return exitOK
 	}
 	if len(revsets) == 0 {
 		revsets = []string{"@"}

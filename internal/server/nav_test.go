@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"diffview/internal/jj"
-	"diffview/internal/jjtest"
-	"diffview/internal/lsp"
+	"github.com/smweber/diffview/internal/jj"
+	"github.com/smweber/diffview/internal/jjtest"
+	"github.com/smweber/diffview/internal/lsp"
 )
 
 // navRepo is the jjtest repo plus one committed change with code in

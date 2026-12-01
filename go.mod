@@ -1,4 +1,4 @@
-module diffview
+module github.com/smweber/diffview
 
 go 1.26.4
 

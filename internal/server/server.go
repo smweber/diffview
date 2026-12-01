@@ -13,11 +13,11 @@ import (
 	"sync"
 	"time"
 
-	"diffview/internal/comments"
-	"diffview/internal/highlight"
-	"diffview/internal/jj"
-	"diffview/internal/lsp"
-	"diffview/web"
+	"github.com/smweber/diffview/internal/comments"
+	"github.com/smweber/diffview/internal/highlight"
+	"github.com/smweber/diffview/internal/jj"
+	"github.com/smweber/diffview/internal/lsp"
+	"github.com/smweber/diffview/web"
 )
 
 // Options configures New. The zero value of each interval picks its default.

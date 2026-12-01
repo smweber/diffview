@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"diffview/internal/jjtest"
-	"diffview/internal/lsp"
+	"github.com/smweber/diffview/internal/jjtest"
+	"github.com/smweber/diffview/internal/lsp"
 )
 
 // sseClient reads the event stream of a real listener.

@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"diffview/internal/lsp"
+	"github.com/smweber/diffview/internal/lsp"
 )
 
 // The test binary doubles as a language server that gives wrong answers,

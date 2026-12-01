@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"diffview/internal/jj"
+	"github.com/smweber/diffview/internal/jj"
 )
 
 // keepAlive is how often an idle event stream gets a comment line, so

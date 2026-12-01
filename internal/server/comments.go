@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"diffview/internal/comments"
+	"github.com/smweber/diffview/internal/comments"
 )
 
 // maxBody bounds every request body. A comment is at most a few tens of
