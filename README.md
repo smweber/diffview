@@ -7,6 +7,16 @@ to whoever wrote the code, as markdown a coding agent can act on. One Go binary,
 
 ## Install
 
+With [mise](https://mise.jdx.dev):
+
+    mise use -g github:smweber/diffview      # later: mise up
+
+Or download the archive for your system from the
+[latest release](https://github.com/smweber/diffview/releases/latest) (Linux and macOS, amd64 and
+arm64), unpack it and put `diffview` somewhere on your `PATH`.
+
+Or build it from a clone (needs Go):
+
     go install ./cmd/diffview        # or: go build -o diffview ./cmd/diffview
 
 Needs `jj` on `PATH` (developed against 0.47.1; symbol search uses `jj file search`). Language servers are
