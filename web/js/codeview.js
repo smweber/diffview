@@ -5,6 +5,7 @@
 import { htmlText } from './anchor.js';
 import { api } from './api.js';
 import { h } from './dom.js';
+import { trackSideways } from './fileview.js';
 import { withKey } from './help.js';
 
 // createCodeView manages #codeview. onBack() is called by "Back to diff";
@@ -39,6 +40,7 @@ export function createCodeView({ onBack, comments = null }) {
       langEl,
       h('span', { class: 'spacer' }));
     const body = h('div', { class: 'file-body' }, h('div', { class: 'placeholder' }, 'Loading…'));
+    trackSideways(body); // pinned line numbers when scrolled sideways (style.css)
     const section = h('section', { class: 'file plain', dataset: { path } }, header, body);
     root.replaceChildren(section);
     root.hidden = false;

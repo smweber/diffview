@@ -6,6 +6,15 @@ import { createFileView } from './fileview.js';
 
 const HUNK_OFFSET = 60; // px of context kept above a hunk that n/p jumps to
 const USER_SCROLL_MS = 1500; // how long after input a scroll counts as the reader's
+// Memory: how many table rows may stay in the DOM before the tables of
+// files far from the viewport are let go (fileview.js release), how far
+// "far" at least is, and how long the pane must rest before it is done.
+// A drawn row is the costly part of a loaded file — some dozens of nodes
+// with their style and layout — so a diff below the limit never releases
+// anything.
+const MAX_DRAWN_ROWS = 20000;
+const KEEP_PX = 3000; // more than the margin files are loaded and restored at
+const SWEEP_MS = 1000;
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
 // createDiffPane manages #files inside #main.
@@ -27,6 +36,8 @@ export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onSt
   let focused = null; // the hunk n/p last jumped to: {top, rows}
   let stuckAt = null; // scrollTop at which that hunk could not be placed
   let hunkSeq = 0;
+  let sweepTimer = null;
+  let keepAll = false; // the browser's find was asked for: release nothing more
 
   // The current file is a piece of state, not something read off the scroll
   // position each time: in a diff too short to scroll, or at the end of a
@@ -47,6 +58,8 @@ export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onSt
     if (currentView) currentView.el.classList.remove('current');
     currentView = view || null;
     if (currentView) currentView.el.classList.add('current');
+    // The current file is never without its table (sweep leaves it alone).
+    if (currentView) currentView.revive();
     onCurrent(currentView);
   }
 
@@ -98,7 +111,46 @@ export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onSt
       track();
       onScroll();
     });
+    // Not per frame: one timer, pushed back while the pane keeps moving.
+    clearTimeout(sweepTimer);
+    sweepTimer = setTimeout(sweep, SWEEP_MS);
   }, { passive: true });
+
+  // sweep releases the tables of the files furthest from the viewport once
+  // more rows are drawn than MAX_DRAWN_ROWS, until no more than that are.
+  // Only while the pane rests, and never the current file or one within
+  // KEEP_PX of the viewport; a file comes back when it nears the viewport
+  // again (the observer in show) or anything asks for its rows (load).
+  function sweep() {
+    sweepTimer = null;
+    if (keepAll || filesEl.hidden) return;
+    let total = 0;
+    for (const v of views) total += v.drawn();
+    if (total <= MAX_DRAWN_ROWS) return;
+    const pane = mainEl.getBoundingClientRect();
+    const far = [];
+    for (const v of views) {
+      if (v === currentView || v.drawn() === 0) continue;
+      const box = v.el.getBoundingClientRect();
+      const dist = Math.max(pane.top - box.bottom, box.top - pane.bottom);
+      if (dist > KEEP_PX) far.push({ v, dist });
+    }
+    far.sort((a, b) => b.dist - a.dist);
+    for (const { v } of far) {
+      if (total <= MAX_DRAWN_ROWS) break;
+      total -= v.release();
+    }
+  }
+
+  // The browser's find-in-page only finds what is in the DOM, so asking
+  // for it (the keys; the menu cannot be seen from here) brings every
+  // released table back, and nothing is released again in this diff.
+  document.addEventListener('keydown', (ev) => {
+    const find = ((ev.ctrlKey || ev.metaKey) && (ev.key === 'f' || ev.key === 'F' || ev.key === 'g' || ev.key === 'G')) || ev.key === 'F3';
+    if (!find || keepAll) return;
+    keepAll = true;
+    for (const v of views) v.revive();
+  });
 
   const paneTop = () => mainEl.getBoundingClientRect().top;
 
@@ -108,18 +160,26 @@ export function createDiffPane({ getView, fetchRows, viewedState, onViewed, onSt
   function show(diff, { keepState = false } = {}) {
     const saved = keepState ? new Map(views.map((v) => [v.info.path, v.getState()])) : null;
     if (observer) observer.disconnect();
-    // Load a file's rows shortly before it scrolls into view.
+    // Load a file's rows shortly before it scrolls into view — once (a
+    // failed load is retried by its button, not by scrolling past again).
+    // Files stay observed: one whose table was released (sweep) is drawn
+    // again each time it comes near.
+    const asked = new Set();
     observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
-          observer.unobserve(entry.target);
-          views.find((v) => v.el === entry.target)?.load();
+          const v = views.find((x) => x.el === entry.target);
+          if (!v) continue;
+          if (asked.has(v)) v.revive();
+          else v.load();
+          asked.add(v);
         }
       },
       { root: mainEl, rootMargin: '1000px 0px' },
     );
     focused = null;
+    keepAll = false;
     setCurrent(null);
     views = diff.files.map((info) => {
       const mark = viewedState(info);

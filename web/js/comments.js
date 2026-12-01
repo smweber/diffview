@@ -602,7 +602,8 @@ export function createComments({ onChange = () => {} } = {}) {
         if (!(isDraft(item) && p.status === 'outdated')) box.append(card(item, p));
         continue;
       }
-      if (p.status === 'pending' || !host.loaded()) continue;
+      // (drawn: a host may have its rows loaded but, for now, no table.)
+      if (p.status === 'pending' || !host.loaded() || (host.drawn && !host.drawn())) continue;
       const tr = host.trFor(item.side, p.endLine);
       if (!tr) {
         // No such line in what is shown (a draft restored onto a file that

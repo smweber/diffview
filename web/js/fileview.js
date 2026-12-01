@@ -11,6 +11,14 @@ const STATUS_NAMES = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C:
 // Lines shown either side of a line that had to be dug out of a collapsed run.
 const REVEAL = 20;
 
+// Rough heights (style.css) for the size estimate of a file not yet drawn:
+// the header with the section's borders, a code row (--line), a collapsed
+// run's bar, a note.
+const HEADER_PX = 36;
+const LINE_PX = 20;
+const GAP_PX = 24;
+const NOTE_PX = 38;
+
 // createFileView builds the view of one entry of /api/diff's file list.
 //   fetchRows()        resolves to the /api/diff/file response
 //   getView()          "unified" or "split"
@@ -41,6 +49,8 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     index: { old: new Map(), new: new Map() }, // line number -> row index, per side
     text: { old: null, new: null }, // each side's lines as text, made on demand
     loading: null,
+    drawn: 0, // <tr>s in the table now in the body (0: none, or released)
+    released: false, // the table was dropped to save memory (release)
   };
 
   const wholeBtn = h('button', { type: 'button', class: 'whole', hidden: true, 'aria-pressed': 'false', title: withKey('Show every line of this file, or only the changes', 'expand') },
@@ -71,6 +81,7 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     // Per-file actions; later phases add theirs (comments) here.
     h('span', { class: 'actions' }, wholeBtn, viewedLabel));
   const body = h('div', { class: 'file-body' });
+  trackSideways(body);
   const el = h('section', { class: 'file', dataset: { path: info.path, status: info.status } }, header, body);
 
   // The file's part in the review (see comments.js for the contract).
@@ -82,6 +93,8 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     sig: info.sig,
     plain: false,
     loaded: () => Boolean(state.data),
+    // False while the table is released: there are no rows to draw into.
+    drawn: () => !state.released,
     lines: sideText,
     trFor: (side, line) => {
       const row = state.index[side].get(line);
@@ -95,7 +108,9 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     },
     split: () => layout() === 'split',
     refresh: () => {
-      if (!state.data) layer.decorate();
+      // Released: only the header's count (and whole-file comments) can be
+      // drawn; the rest is when the table comes back (revive).
+      if (!state.data || state.released) layer.decorate();
       else if (uncoverComments()) keepPosition(render);
       else layer.decorate();
     },
@@ -152,6 +167,16 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     // jump around as files above the viewport load.
     const lines = Math.min(info.added + info.removed + 8, 40);
     body.replaceChildren(h('div', { class: 'placeholder', style: `min-height:${lines * 20}px` }, text));
+    estimate(lines * 20);
+  }
+
+  // estimate tells style.css how tall this file is likely to be while it
+  // is skipped off screen without ever having been drawn (content-
+  // visibility): header plus a body of bodyPx. Only has to be close — it
+  // decides the scrollbar and where files further down start until they
+  // are drawn — and is ignored once the file has been on screen.
+  function estimate(bodyPx) {
+    el.style.setProperty('--est', `${Math.round(HEADER_PX + bodyPx)}px`);
   }
 
   const scroller = () => el.closest('#main');
@@ -159,6 +184,7 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
 
   function setCollapsed(collapsed) {
     if (collapsed === isCollapsed()) return;
+    if (!collapsed) revive(); // released while folded away
     el.classList.toggle('collapsed', collapsed);
     toggleBtn.setAttribute('aria-expanded', String(!collapsed));
     // Collapsing a file whose header was stuck would otherwise leave the
@@ -357,6 +383,7 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
   });
 
   function load() {
+    revive();
     if (!state.loading) {
       state.loading = fetchRows().then(
         (data) => {
@@ -403,7 +430,9 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
 
   function render() {
     const data = state.data;
-    if (!data) return;
+    // A released file stays released through a redraw (a change of layout
+    // redraws every file); revive draws it as things then are.
+    if (!data || state.released) return;
     const notes = [];
     if (state.stale) notes.push('This file changed after the file list was loaded; counts above may not match. Reload to bring everything up to date.');
     if (data.oldMode && data.newMode && data.oldMode !== data.newMode) {
@@ -419,10 +448,58 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     }
     const children = notes.map((n) => h('div', { class: 'note' }, n));
     uncoverComments();
-    if (data.rows.length > 0) children.push(buildTable());
+    let bodyPx = notes.length * NOTE_PX;
+    state.drawn = 0;
+    if (data.rows.length > 0) {
+      const table = buildTable();
+      // Unwrapped, a code row is exactly one line high; wrapped, at least.
+      for (const tr of table.tBodies[0].rows) bodyPx += tr.classList.contains('gap') ? GAP_PX : LINE_PX;
+      state.drawn = table.tBodies[0].rows.length;
+      children.push(table);
+    }
+    estimate(bodyPx);
     if (layer) layer.hold();
     body.replaceChildren(...children);
     if (layer) layer.decorate();
+  }
+
+  // release drops the table of a file that is far from the viewport, so
+  // that a big diff does not keep every file it has ever shown as live DOM
+  // (diffpane.js decides when; the rows themselves stay in state.data). A
+  // block of the height the file has in the page takes the table's place,
+  // and revive — called by everything that needs rows: load, uncollapse —
+  // draws it again exactly as it was: gaps and whole-file are state, and
+  // comments are drawn from the review. Returns the number of table rows
+  // let go: 0 if there was nothing to drop, or something in the body
+  // would be lost with it (a comment card or editor: an editor holds the
+  // caret and unsaved text; part of the reader's text selection).
+  function release() {
+    if (!state.data || state.released || state.drawn === 0) return 0;
+    if (body.querySelector('.cmt-card')) return 0;
+    const sel = typeof getSelection === 'function' ? getSelection() : null;
+    if (sel && !sel.isCollapsed && sel.containsNode(body, true)) return 0;
+    // The body's height as the page has it. For a file skipped off screen
+    // (content-visibility) measuring the body would lay its table out just
+    // to throw it away, so there the section's box — the height the page
+    // is laid out with — less the header's stands in; that only has to be
+    // close, as the estimate does.
+    let height = 0;
+    if (!isCollapsed()) {
+      const skipped = body.checkVisibility ? !body.checkVisibility({ contentVisibilityAuto: true }) : false;
+      height = skipped ? Math.max(0, el.offsetHeight - HEADER_PX) : body.offsetHeight;
+    }
+    const dropped = state.drawn;
+    state.released = true;
+    state.drawn = 0;
+    state.cells.clear();
+    body.replaceChildren(h('div', { class: 'placeholder', style: height ? `height:${height}px` : null }));
+    return dropped;
+  }
+
+  function revive() {
+    if (!state.released) return;
+    state.released = false;
+    render();
   }
 
   // scanLineEndings finds each side's last line and whether the file mixes
@@ -561,6 +638,7 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     const restRow = rest ? [gapRow(rest)] : [];
     if (rest && reveal.start === gap.start) tr.replaceWith(...revealed, ...restRow);
     else tr.replaceWith(...restRow, ...revealed);
+    state.drawn += revealed.length + restRow.length - 1;
     // Comments on the lines that just appeared need drawing.
     if (layer) layer.decorate();
   }
@@ -579,6 +657,9 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
     header,
     load, // fetch and draw the rows (once); resolves when drawn
     render, // redraw, e.g. after the layout changed
+    release, // drop the table of a file far away; returns rows let go
+    revive, // draw it again (load does too)
+    drawn: () => state.drawn, // table rows in the DOM now
     isCollapsed,
     setCollapsed,
     setViewed, // tick/untick without calling onViewed
@@ -601,6 +682,17 @@ export function createFileView(info, { fetchRows, getView, viewed = false, chang
       savedGaps: state.savedGaps,
     }),
   };
+}
+
+// trackSideways keeps .sideways on a file body while it is scrolled
+// sideways at all: only then are the unified table's line numbers and
+// markers made sticky (style.css says why). Class changes only on the
+// switch between scrolled and not, never per scroll event.
+export function trackSideways(body) {
+  body.addEventListener('scroll', () => {
+    const on = body.scrollLeft > 0;
+    if (on !== body.classList.contains('sideways')) body.classList.toggle('sideways', on);
+  }, { passive: true });
 }
 
 function statsEl(info) {

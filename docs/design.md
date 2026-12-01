@@ -988,7 +988,10 @@ Buttons with a shortcut name the key in their tooltip (`withKey`).
   **Add per-file actions inside `.actions`.**
 - Line-number cells: `td.ln.old|new[data-side][data-line]` (number drawn by CSS from `data-line`,
   in `::before`). A line is addressable as (path, side, line). The cell is the comment gutter:
-  `::after` is the hover "+" or, with `.cmt-mark`, the dot of a line that has a comment under it.
+  the hover "+" is a background picture on it (`--cmt-plus`, an SVG that repeats the accent
+  colour — change them together), and with `.cmt-mark` its `::after` is the dot of a line that has
+  a comment under it. Number cells are not positioned (see "Scroll cost" under Known limits);
+  only `.cmt-mark` cells are, to hold the dot.
   The "+" sits in 12px of extra left padding that the cells carrying it have (unified: the second
   number cell; split: both), so it never covers a digit or the +/− marker; the rules that pin or
   size things by the gutter's width (`td.code::before`'s sticky offset, split `col.ln`) are
@@ -1031,7 +1034,8 @@ Buttons with a shortcut name the key in their tooltip (`withKey`).
 - A row anchor (`anchor()`) carries `into`: the share of the row above the header line. Layout
   changes that alter row heights (wrap, unified/split) keep that share rather than the pixel offset.
 - Markers are CSS only: `+`/`−` (`td.code::before`), `.noeol`, and `.cr`. In the unified table line
-  numbers and markers are `position: sticky`, with offsets derived from `--ln-digits`.
+  numbers and markers are `position: sticky` while the file body is scrolled sideways (`.sideways`),
+  with offsets derived from `--ln-digits`.
 
 Colours are CSS variables in `style.css` with a `prefers-color-scheme: dark` override; token colours
 come from Chroma's `github` / `github-dark` styles, scoped under `.code`.
@@ -1072,6 +1076,43 @@ Go code: standard library + Chroma only, gofmt, small files, comments explain wh
   Selecting text in split view selects both sides (one table).
 - With wrap off, each file body scrolls sideways on its own and its scrollbar is at the bottom of
   the file — far away in a tall file (shift+wheel / trackpad still work anywhere).
+- Scroll cost. None of this was measured (no browser where it was written); each point is argued
+  from how browsers render. Measure (DevTools Performance, or frame times while scrolling by
+  script) before building on any of it.
+  - Files off screen are skipped (`content-visibility: auto` on `section.file`). A file never yet
+    on screen takes an estimated height (rows × line height), so with wrap on the scrollbar can
+    shift a little as such files are first drawn.
+  - Number cells and markers are positioned only where they must be: `position: sticky` while
+    their body is scrolled sideways (`.sideways`, `trackSideways`), `relative` on a `.cmt-mark`
+    cell. A positioned cell is a paint layer; three per row made every repaint and every hit
+    test (one per scrolled frame under a resting pointer) walk tens of thousands of them. A big
+    file that *is* scrolled sideways still pays this.
+  - The hover "+" is a background, not a generated box: a box appearing under the pointer on
+    every scrolled frame is a layout pass over the whole table, a background a repaint of a cell.
+  - `#main` and `.file-body` paint an opaque background, so the compositor can scroll them.
+  - Not done: a single huge table (a 10 000-line file, "Whole file") is still one live table.
+    Splitting it into independently skippable chunks means several tables whose column widths,
+    sideways scroll width and row addressing (`state.cells`, `anchor`, comment rows, gap bars)
+    must agree; worth it only if measurement shows the table itself, not the above, is the cost.
+- Memory. Every loaded file keeps its `/api/diff/file` response (all rows of the file, both sides'
+  HTML; equal rows carry the HTML once) for as long as the selection is shown. The table built
+  from it is the larger part per *drawn* row, and is bounded: once more than `MAX_DRAWN_ROWS`
+  (20 000, diffpane.js) table rows are in the DOM and the pane has rested for a second, `sweep`
+  releases the tables of the files furthest away (`release` in fileview.js; never the current
+  file, one within 3000px, one holding a comment card or editor, or part of the text selection).
+  A released file is a block of the same height and is redrawn from its rows when it comes
+  within 1000px again, or when anything needs its rows (`load`, uncollapse, becoming current);
+  gaps and whole-file are state, comments are redrawn from the review. Consequences:
+  - The browser's find-in-page cannot find text in a released table. Ctrl/Cmd-F, Ctrl/Cmd-G and
+    F3 bring every table back and switch releasing off for that diff; find started from the
+    browser's menu is not seen.
+  - A change of layout (wrap, unified/split) while a file is released leaves its block at the old
+    height until it is redrawn — the same small scrollbar shift as for skipped files.
+  - Scrolling fast through a big diff redraws released files as they pass (no fetch, but the
+    table is built again); the `hunk-focus` edge of a released file is not redrawn.
+  - Not released: the row data. Rows inside collapsed runs are fetched and kept though most are
+    never shown; sending them on demand (per expanded gap) is the fix for that, and is a server
+    API change.
 - TOML keys and table names get one shared colour (Chroma tags both `nx`).
 - Whole-file responses are large for big files (about 1.2 MB / 0.8 s for the 2400-line fixture
   file); no gzip, no caching, no size cap beyond "skip highlighting over 1 MB or 5000-char lines".

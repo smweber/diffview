@@ -6,6 +6,10 @@
   --fg-muted: #656d76;
   --border: #d0d7de;
   --accent: #0969da;
+  /* The gutter's "+" (see "comments in a file"): the accent as a 16px rounded
+     square with a "+" in the colour of text on accent buttons. A picture
+     cannot read a variable — keep its two colours in step with --accent. */
+  --cmt-plus: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' rx='4' fill='%230969da'/%3E%3Cpath d='M8 4.5v7M4.5 8h7' stroke='%23fff' stroke-width='1.6'/%3E%3C/svg%3E");
 
   --add-bg: #e6ffec;
   --add-ln: #ccffd8;
@@ -45,6 +49,7 @@
     --fg-muted: #8d96a0;
     --border: #30363d;
     --accent: #58a6ff;
+    --cmt-plus: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' rx='4' fill='%2358a6ff'/%3E%3Cpath d='M8 4.5v7M4.5 8h7' stroke='%230d1117' stroke-width='1.6'/%3E%3C/svg%3E");
 
     --add-bg: #12261e;
     --add-ln: #1b4a2b;
@@ -170,6 +175,11 @@ button.danger { color: var(--st-del); }
 #sidebar-resizer { grid-column: 2; }
 #review { grid-column: 4; }
 #main { grid-column: 3; overflow: auto; min-width: 0; padding: 0 12px 40vh; position: relative; }
+/* The scrolling boxes paint their own opaque background (the page's, so
+   nothing looks different): a scroller whose backdrop is whatever lies behind
+   it cannot always be moved by the compositor with subpixel text kept, and
+   is then repainted on the main thread for every scrolled frame. */
+#main, .file-body { background: var(--bg); }
 /* Two rows: the code, and under it — in the main column only, so it works
    with the sidebar and the review drawer open — the symbol panel. */
 #layout { grid-template-rows: minmax(0, 1fr) auto; }
@@ -187,6 +197,19 @@ body.loading #files { opacity: .6; transition: opacity .15s .2s; }
 /* `section.file`, not `.file`: the name is too plain to trust that nothing
    else on the page will ever carry it. */
 section.file { border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+/* Files off screen are not laid out or painted: without this, every loaded
+   file's table stays live and scrolling slows as more of a big diff loads.
+   While skipped, a file takes the height it last had on screen, or — never
+   shown yet — the estimate fileview.js sets in --est (rows × line height), so
+   the scrollbar stays close and positions above the viewport hold. Geometry
+   reads on rows of a skipped file (n/p, placeRow) still get true values: the
+   browser lays the file out for them. Find-in-page searches skipped files.
+   Only in the stacked diff: the code view is a single file. */
+#files > section.file { content-visibility: auto; contain-intrinsic-block-size: auto var(--est, 400px); }
+/* A collapsed file is only its header: nothing to skip, and drawing it for
+   real means a file collapsed while off screen (marked viewed elsewhere, a
+   reload that keeps it collapsed) never holds on to its open height. */
+#files > section.file.collapsed { content-visibility: visible; }
 /* The current file: the one j/k, v, x and e act on. */
 section.file.current > .file-header { box-shadow: inset 3px 0 0 var(--accent); }
 .file-header {
@@ -381,13 +404,21 @@ td.code.add::before { content: "+"; }
 td.code.del::before { content: "−"; }
 
 /* With long unwrapped lines the unified table scrolls sideways; line numbers
-   and markers stay pinned to the left edge. Widths match td.ln's min-width. */
-table.diff.unified td.ln { position: sticky; left: 0; z-index: 1; }
+   and markers stay pinned to the left edge. Widths match td.ln's min-width.
+   Pinning costs: every positioned cell (sticky or merely relative — more so
+   with a z-index) is a paint layer of its own, three a row, tens of thousands
+   in a big file. Each repaint walks them all, and so does each hit test —
+   one per scrolled frame, to find what is now under a resting pointer. So
+   the cells are ordinary table cells, in no layer at all, except while their
+   body is scrolled sideways (.sideways, set by fileview.js trackSideways):
+   unscrolled, a pinned box sits exactly where it would anyway. The `left`
+   offsets below stay unconditional (later rules adjust them); they do
+   nothing to a box that is not positioned. */
+.file-body.sideways table.diff.unified td.ln { position: sticky; z-index: 1; }
+.file-body.sideways table.diff.unified td.code::before { position: sticky; }
+table.diff.unified td.ln { left: 0; }
 table.diff.unified td.ln.new { left: calc(var(--ln-digits, 3) * 1ch + 16px); }
-table.diff.unified td.code::before {
-  position: sticky;
-  left: calc(2 * (var(--ln-digits, 3) * 1ch + 16px));
-}
+table.diff.unified td.code::before { left: calc(2 * (var(--ln-digits, 3) * 1ch + 16px)); }
 
 td.code::after { color: var(--fg-muted); user-select: none; }
 td.code.cr::after { content: "␍"; }
@@ -485,10 +516,17 @@ button.icon[aria-pressed="true"] { color: var(--accent); }
 
 /* The gutter is where a comment starts: click a number, or drag over a few. */
 section.file td.ln:not(.empty) { cursor: pointer; }
-section.file table.diff.split td.ln { position: relative; z-index: 1; }
-section.file td.ln::after { position: absolute; z-index: 3; }
-/* A line that has a comment under it: a dot in the number cell's padding. */
+/* A line that has a comment under it: a dot in the number cell's padding.
+   Only these cells are positioned, to hold their dot (not every number
+   cell: see the note on pinning above). `left: auto` because the pinning
+   offsets would move a relative box (the selector outweighs every rule that
+   sets them); the z-index keeps the dot, with its cell, under the sticky
+   file header. A pinned cell (.sideways) holds its dot as it is. */
+section.file table.diff.split td.ln.cmt-mark { position: relative; z-index: 1; }
+section.file .file-body:not(.sideways) table.diff.unified td.ln.cmt-mark { position: relative; left: auto; z-index: 1; }
 section.file td.ln.cmt-mark::after {
+  position: absolute;
+  z-index: 3;
   content: "";
   right: 1px;
   top: 7px;
@@ -511,29 +549,19 @@ section.file table.diff.unified td.ln.new { min-width: calc(var(--ln-digits, 3) 
 section.file table.diff.unified td.code::before { left: calc(2 * (var(--ln-digits, 3) * 1ch + 16px) + 12px); }
 section.file table.diff.plain td.code::before { left: calc(var(--ln-digits, 3) * 1ch + 28px); }
 section.file table.diff.split col.ln { width: calc(var(--ln-digits, 3) * 1ch + 28px); }
-section.file table.diff.unified tr.row:hover > td.ln.new::after,
-section.file table.diff.split td.ln:not(.empty):hover::after,
-section.file table.diff.split td.ln:not(.empty):has(+ td.code:hover)::after {
-  content: "+";
-  left: 2px;
-  right: auto;
-  top: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  font: 600 13px/16px var(--sans);
-  text-align: center;
-  color: #fff;
-  background: var(--accent);
-  cursor: pointer;
-}
-/* On the dark theme's light accent, dark text (as on the other accent
-   buttons): white would be about 2.5:1. */
-@media (prefers-color-scheme: dark) {
-  section.file table.diff.unified tr.row:hover > td.ln.new::after,
-  section.file table.diff.split td.ln:not(.empty):hover::after,
-  section.file table.diff.split td.ln:not(.empty):has(+ td.code:hover)::after,
-  section.file td.ln.cmt-sel { color: #0d1117; }
+/* The "+" is a background picture (--cmt-plus, at the top), not a generated
+   box: the row under the pointer changes with every scrolled frame, and a
+   box that comes and goes means laying out the whole table again each
+   time, where a background only needs that one cell repainted. It lies
+   over whatever colour the cell has (rules that set `background` on these
+   cells are all less specific than this one). */
+section.file table.diff.unified tr.row:hover > td.ln.new,
+section.file table.diff.split td.ln:not(.empty):hover,
+section.file table.diff.split td.ln:not(.empty):has(+ td.code:hover) {
+  background-image: var(--cmt-plus);
+  background-repeat: no-repeat;
+  background-position: 2px 2px;
+  background-size: 16px 16px;
 }
 body.cmt-dragging { user-select: none; }
 /* Lines being dragged over, and lines a comment is about. */
