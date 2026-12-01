@@ -126,6 +126,42 @@ func TestHelpFitsOneScreen(t *testing.T) {
 	}
 }
 
+// What opens the browser: $BROWSER first (with its arguments, the URL in
+// place of %s or at the end), then open, then xdg-open.
+func TestBrowserCommand(t *testing.T) {
+	const url = "http://127.0.0.1:1234/"
+	have := func(names ...string) func(string) (string, error) {
+		return func(name string) (string, error) {
+			for _, n := range names {
+				if n == name {
+					return "/bin/" + name, nil
+				}
+			}
+			return "", exec.ErrNotFound
+		}
+	}
+	for _, c := range []struct {
+		browser string
+		onPath  []string
+		want    string // argv joined by spaces; "" = nothing to run
+	}{
+		{"", []string{"open", "xdg-open"}, "/bin/open " + url},
+		{"", []string{"xdg-open"}, "/bin/xdg-open " + url},
+		{"", nil, ""},
+		{"firefox", []string{"firefox", "open"}, "/bin/firefox " + url},
+		{"firefox --new-tab", []string{"firefox"}, "/bin/firefox --new-tab " + url},
+		{"w3m %s -o x", []string{"w3m"}, "/bin/w3m " + url + " -o x"},
+		{"lynx:firefox", []string{"lynx", "firefox"}, "/bin/lynx " + url},
+		{"gone", []string{"xdg-open"}, "/bin/xdg-open " + url}, // $BROWSER not installed
+	} {
+		getenv := func(string) string { return c.browser }
+		_, argv, ok := browserCommand(url, getenv, have(c.onPath...))
+		if got := strings.Join(argv, " "); got != c.want || ok != (c.want != "") {
+			t.Errorf("BROWSER=%q, PATH has %v: %q (ok=%v), want %q", c.browser, c.onPath, got, ok, c.want)
+		}
+	}
+}
+
 // --version works anywhere (no jj repo needed) and prints one line: the
 // release build's tag when there is one.
 func TestVersion(t *testing.T) {

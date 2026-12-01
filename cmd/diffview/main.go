@@ -50,8 +50,8 @@ For coding agents:
   Without --wait the server runs until interrupted: to only show a diff,
   start it in the background and tell the human the URL it prints.
 
-Opens a browser via open/xdg-open and always prints the URL. Never rewrites
-history or edits files itself; review comments are stored under .jj/diffview/.
+Opens a browser ($BROWSER, or open/xdg-open) and always prints the URL. Never
+rewrites history or edits files; review comments are kept under .jj/diffview/.
 `
 
 // version is the release this binary was built as: the tag, set by the
@@ -269,29 +269,60 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-func openBrowser(url string, stderr io.Writer) {
-	for _, opener := range []string{"open", "xdg-open"} {
-		path, err := exec.LookPath(opener)
-		if err != nil {
-			continue
-		}
-		// Openers fail quietly unless we relay what they said: a remote
-		// $BROWSER helper, for one, explains on stderr why nothing opened.
-		go func() {
-			out, err := exec.Command(path, url).CombinedOutput()
-			if err == nil {
-				return
-			}
-			fmt.Fprintf(stderr, "diffview: %s could not open the browser (%v); open the URL above yourself\n", opener, err)
-			seen := map[string]bool{}
-			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				if line != "" && !seen[line] {
-					seen[line] = true
-					fmt.Fprintf(stderr, "  %s\n", line)
+// browserCommand picks what opens url: $BROWSER when it is set (the usual
+// way to say how, and the only one that works where the browser is on
+// another machine), else the desktop's opener. name is for messages; ok
+// is false when there is nothing to run.
+//
+// $BROWSER is a command, possibly with arguments; the URL replaces a "%s"
+// in it or is added at the end. (Of a colon-separated list, as some
+// tools allow, the first entry is used.)
+func browserCommand(url string, getenv func(string) string, lookPath func(string) (string, error)) (name string, argv []string, ok bool) {
+	if fields := strings.Fields(strings.SplitN(getenv("BROWSER"), ":", 2)[0]); len(fields) > 0 {
+		if path, err := lookPath(fields[0]); err == nil {
+			argv = []string{path}
+			placed := false
+			for _, f := range fields[1:] {
+				if strings.Contains(f, "%s") {
+					f = strings.ReplaceAll(f, "%s", url)
+					placed = true
 				}
+				argv = append(argv, f)
 			}
-		}()
+			if !placed {
+				argv = append(argv, url)
+			}
+			return "$BROWSER (" + fields[0] + ")", argv, true
+		}
+	}
+	for _, opener := range []string{"open", "xdg-open"} {
+		if path, err := lookPath(opener); err == nil {
+			return opener, []string{path, url}, true
+		}
+	}
+	return "", nil, false
+}
+
+func openBrowser(url string, stderr io.Writer) {
+	name, argv, ok := browserCommand(url, os.Getenv, exec.LookPath)
+	if !ok {
+		fmt.Fprintln(stderr, "diffview: nothing to open a browser with ($BROWSER, open, xdg-open); open the URL yourself")
 		return
 	}
-	fmt.Fprintln(stderr, "diffview: no `open` or `xdg-open` found; open the URL yourself")
+	// Openers fail quietly unless we relay what they said: a remote
+	// $BROWSER helper, for one, explains on stderr why nothing opened.
+	go func() {
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		if err == nil {
+			return
+		}
+		fmt.Fprintf(stderr, "diffview: %s could not open the browser (%v); open the URL above yourself\n", name, err)
+		seen := map[string]bool{}
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if line != "" && !seen[line] {
+				seen[line] = true
+				fmt.Fprintf(stderr, "  %s\n", line)
+			}
+		}
+	}()
 }

@@ -40,8 +40,8 @@ The arguments only choose what is shown first; the page can select any other cha
 The arguments are jj revsets, not git refs. `diffview --help` is a one-screen summary.
 
 Flags: `--wait` (below), `--port N`, `--no-open` (just print the URL), `--scan-interval D`
-(default `2s`; `0` = never) and `--no-lsp` (never start a language server; see below). The server binds to 127.0.0.1 only and runs until Ctrl-C. The browser is opened with `open`
-(or `xdg-open`). Without `--port`, each repo gets its own port derived from its path, the same on
+(default `2s`; `0` = never) and `--no-lsp` (never start a language server; see below). The server binds to 127.0.0.1 only and runs until Ctrl-C. The browser is opened with `$BROWSER`
+if set, else `open` or `xdg-open`. Without `--port`, each repo gets its own port derived from its path, the same on
 every run, so the preferences and "viewed" marks the browser keeps per origin survive restarts; if
 that port is in use a free one is taken and diffview says so.
 
