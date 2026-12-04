@@ -40,7 +40,7 @@ The arguments only choose what is shown first; the page can select any other cha
 The arguments are jj revsets, not git refs. `diffview --help` is a one-screen summary.
 
 Flags: `--wait` (below), `--port N`, `--no-open` (just print the URL), `--scan-interval D`
-(default `2s`; `0` = never) and `--no-lsp` (never start a language server; see below). The server binds to 127.0.0.1 only and runs until Ctrl-C. The browser is opened with `$BROWSER`
+(default `2s`; `0` = never) and `--no-lsp` (never start a language server; see below). The server binds to 127.0.0.1 only and runs until Ctrl-C, or until **Stop** in the page's top bar (not offered with `--wait`, where **Finish review** ends the session). The top bar and the tab title show which repository this is. The browser is opened with `$BROWSER`
 if set, else `open` or `xdg-open`. Without `--port`, each repo gets its own port derived from its path, the same on
 every run, so the preferences and "viewed" marks the browser keeps per origin survive restarts; if
 that port is in use a free one is taken and diffview says so.
@@ -89,8 +89,11 @@ Each answer says who gave it:
   that is still starting or has nothing to say — the text search answers, and the panel says why.
 
 Language servers diffview knows how to start, when their binary is on `PATH` (nothing is ever
-installed or downloaded): `gopls` and `gleam lsp` (tested), and — untested, by their documented
-command lines — `typescript-language-server --stdio`, `pyright-langserver --stdio` (or
+installed or downloaded): `gopls`, `gleam lsp` and, for TypeScript and JavaScript, TypeScript 7's
+own `tsc --lsp --stdio` or `typescript-language-server --stdio` (which needs TypeScript 6 or older:
+`npm i -g typescript-language-server typescript@6`) — all tested; `tsgo --lsp --stdio`
+(the native preview) is tried last. Untested, by their documented command lines:
+`pyright-langserver --stdio` (or
 `basedpyright-langserver`, `pylsp`), `rust-analyzer`, `elixir-ls` (or `expert --stdio`,
 `nextls --stdio`) and `bash-language-server start`. A file outside any project of its language
 gets the text search, and no server is started for it.
@@ -197,6 +200,6 @@ created files that jj does not track yet are picked up by the next Reload, not b
     testdata/mkrepo.sh /tmp/fixture && (cd /tmp/fixture && diffview '@---::@')
     testdata/mklsprepo.sh /tmp/lspfixture && (cd /tmp/lspfixture && diffview @)   # gopls, gleam lsp
 
-The tests that talk to `gopls` and `gleam lsp` skip when the binary is missing.
+The tests that talk to `gopls`, `gleam lsp` and the TypeScript servers skip when the binary is missing.
 
 See `docs/design.md` for the architecture and API.

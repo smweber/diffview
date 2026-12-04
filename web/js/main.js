@@ -18,7 +18,7 @@ import { createReviewPanel } from './reviewpanel.js';
 import { createRouter } from './router.js';
 import { initSidebar } from './sidebar.js';
 import { navTarget } from './symbols.js';
-import { showText, toast } from './toast.js';
+import { confirmDialog, showText, toast } from './toast.js';
 import { createTreePanel } from './treeview.js';
 import { setViewed, viewedState } from './viewed.js';
 
@@ -250,8 +250,10 @@ function showGone() {
   const waited = Boolean(comments.review.wait);
   const overlay = h('div', { class: 'overlay review-sent', role: 'alertdialog', 'aria-label': 'diffview is not running' },
     h('div', { class: 'review-sent-box' },
-      h('h2', {}, waited ? 'diffview has exited' : 'diffview is not running'),
-      h('p', {}, waited
+      h('h2', {}, stoppedHere ? 'diffview has stopped' : waited ? 'diffview has exited' : 'diffview is not running'),
+      h('p', {}, stoppedHere
+        ? 'You can close this tab. To look again, start diffview in the same repository, then try again. Saved comments are on disk.'
+        : waited
         ? 'This review was finished (from another tab), or diffview was stopped. You can close this tab. If diffview was started again on the same address, try again.'
         : 'The server behind this page does not answer: it was stopped. Start diffview again in the same repository, then try again. Saved comments are on disk; text still in an open editor is kept by this browser.'),
       h('div', { class: 'review-sent-actions' }, retry)));
@@ -408,6 +410,53 @@ async function goToPlace({ rev, path, line }) {
 
 // ---- top bar ----
 
+// The repository, from /api/info: with several diffviews open, the tabs and
+// the top bar say which is which.
+let repoName = '';
+const repoEl = document.getElementById('repo');
+const stopBtn = document.getElementById('stop');
+let lastTitle = 'diffview';
+function setTitle(what) {
+  lastTitle = what;
+  document.title = [repoName, what, 'diffview'].filter(Boolean).join(' · ');
+}
+async function loadInfo() {
+  let info;
+  try {
+    info = await api.info();
+  } catch {
+    return; // the page works without it; a gone server is shown elsewhere
+  }
+  repoName = info.name;
+  // The mark keeps a leading "~/" at the start under the rtl ellipsis.
+  repoEl.textContent = '\u200e' + info.path;
+  repoEl.title = info.root;
+  repoEl.hidden = false;
+  stopBtn.hidden = !info.quit;
+  setTitle(lastTitle === 'diffview' ? '' : lastTitle);
+}
+
+// Stop: the server exits. Saved comments are on disk already; the overlay
+// that follows says the page is done.
+let stoppedHere = false;
+stopBtn.addEventListener('click', async () => {
+  const ok = await confirmDialog('Stop diffview?',
+    'The server exits and this page stops working. Saved comments are kept on disk for the next run.',
+    { confirm: 'Stop', danger: true });
+  if (!ok) return;
+  stoppedHere = true;
+  try {
+    await api.quit();
+  } catch (err) {
+    if (!err.offline) {
+      stoppedHere = false;
+      toast(`Could not stop diffview: ${err.message}`);
+      return;
+    }
+  }
+  showGone();
+});
+
 function renderSelection(diff) {
   const list = diff.changes;
   const parts = [];
@@ -421,13 +470,13 @@ function renderSelection(diff) {
     if (c.divergent) parts.push(h('span', { class: 'tag warn', title: `Divergent change; showing commit ${c.commitId}` }, `divergent ${c.commitId.slice(0, 8)}`));
     parts.push(h('span', { class: desc ? 'desc' : 'desc none', title: c.description }, desc || '(no description)'));
     if (c.author.name || c.author.email) parts.push(h('span', { class: 'meta' }, c.author.name || c.author.email));
-    document.title = `${desc || c.changeId.slice(0, 8)} · diffview`;
+    setTitle(desc || c.changeId.slice(0, 8));
   } else {
     // jj lists newest first; show the range oldest → newest.
     const text = list.map((c) => `${c.changeId.slice(0, 8)}  ${firstLine(c.description) || '(no description)'}`).join('\n');
     parts.push(changeIdEl(list[list.length - 1]), '→', changeIdEl(list[0]));
     parts.push(h('span', { class: 'desc', title: text }, `${list.length} changes`));
-    document.title = `${list.length} changes · diffview`;
+    setTitle(`${list.length} changes`);
   }
   selectionEl.replaceChildren(...parts);
   const n = diff.files.length;
@@ -779,6 +828,7 @@ async function reload() {
 // ---- start ----
 
 async function start() {
+  loadInfo(); // not awaited: nothing below needs it
   applyView();
   setWrap(prefs.get('wrap', '0') === '1');
   pane.showMessage('Loading…');

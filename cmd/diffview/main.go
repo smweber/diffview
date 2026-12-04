@@ -163,7 +163,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	type review struct{ markdown, archive string }
 	finished := make(chan review, 1)
-	opts := server.Options{From: from, To: to, ScanInterval: *scan, Wait: *wait, OnFinish: func(md, archive string) { finished <- review{md, archive} }}
+	quit := make(chan struct{})
+	opts := server.Options{From: from, To: to, ScanInterval: *scan, Wait: *wait,
+		OnFinish: func(md, archive string) { finished <- review{md, archive} },
+		OnQuit:   func() { close(quit) }}
 	if !*noLSP {
 		// Nothing is started here: a language server comes up when the
 		// reader first asks for a definition in a file of its language.
@@ -224,6 +227,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "diffview: interrupted before the review was finished; comments so far are kept for the next run")
 		}
 		return exitInterrupted
+	case <-quit:
+		// The page has its answer; the event streams would only make a
+		// graceful shutdown wait.
+		srv.Close()
+		fmt.Fprintln(stderr, "diffview: stopped from the page")
+		return exitOK
 	case err := <-failed:
 		return fail(err)
 	}

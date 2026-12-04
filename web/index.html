@@ -13,6 +13,7 @@
   <header id="topbar">
     <button type="button" id="sidebar-toggle" class="icon" aria-label="Toggle the sidebar" aria-pressed="true">☰</button>
     <span class="brand">diffview</span>
+    <span id="repo" class="repo" hidden></span>
     <div id="selection" class="selection"></div>
     <div id="totals" class="totals"></div>
     <div class="controls">
@@ -22,6 +23,7 @@
       </div>
       <label class="check" id="wrap-label"><input type="checkbox" id="wrap"> Wrap</label>
       <button type="button" id="reload">Reload</button>
+      <button type="button" id="stop" title="Stop diffview: the server exits and this page stops working" hidden>Stop</button>
       <span id="wait-note" class="wait-note" title="diffview was started with --wait: a program (usually a coding agent) is blocked until you click Finish review" hidden>an agent is waiting</span>
       <button type="button" id="review-toggle" aria-pressed="false"><span class="label">Review</span><span id="review-count" class="review-count" hidden></span></button>
       <button type="button" id="help" class="icon" aria-label="Keyboard shortcuts">?</button>

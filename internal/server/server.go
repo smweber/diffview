@@ -43,6 +43,10 @@ type Options struct {
 	// can; nil (--no-lsp) leaves it all to the text search. The caller
 	// owns it and closes it.
 	LSP *lsp.Manager
+	// OnQuit, if set, is called once when the page asks diffview to stop
+	// (POST /api/quit), after the answer has been sent. Not with Wait:
+	// there "Finish review" is how the session ends.
+	OnQuit func()
 }
 
 const (
@@ -76,6 +80,8 @@ type Server struct {
 	done       chan struct{}
 	finishOnce sync.Once
 	handOver   sync.Once
+	onQuit     func()
+	quitOnce   sync.Once
 }
 
 // New returns the handler for everything diffview serves.
@@ -91,6 +97,9 @@ func build(repo *jj.Repo, opts Options) *Server {
 		opts.ScanInterval = DefaultScanInterval
 	}
 	s := &Server{repo: repo, from: opts.From, to: opts.To, wait: opts.Wait, onFinish: opts.OnFinish, done: make(chan struct{}), lsp: opts.LSP}
+	if !opts.Wait {
+		s.onQuit = opts.OnQuit
+	}
 	s.watch = newWatcher(repo, opts.PollInterval, opts.ScanInterval)
 	if repo != nil {
 		// The workspace's own .jj: with several workspaces, each has its
@@ -99,11 +108,16 @@ func build(repo *jj.Repo, opts Options) *Server {
 		s.stamp = s.store.Stamp()
 		s.watch.onPoll = s.checkStore
 	}
+	if s.lsp != nil {
+		s.watch.onFiles = s.lsp.FilesChanged
+	}
 	return s
 }
 
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/info", s.handleInfo)
+	mux.HandleFunc("POST /api/quit", s.handleQuit)
 	mux.HandleFunc("GET /api/log", s.handleLog)
 	mux.HandleFunc("GET /api/diff", s.handleDiff)
 	mux.HandleFunc("GET /api/diff/file", s.handleDiffFile)

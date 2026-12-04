@@ -160,7 +160,8 @@ func TestGleamEndToEnd(t *testing.T) {
 // TestStaleDocuments follows the review's reproduction: a file opened for
 // one lookup, then edited on disk, must not be answered from the server's
 // old copy when the next lookup starts in another file. Also for a file
-// the server only ever read from disk itself. For gopls and gleam lsp.
+// the server only ever read from disk itself. For gopls, gleam lsp and
+// TypeScript.
 func TestStaleDocuments(t *testing.T) {
 	const top = "// one\n// two\n// three\n"
 	cases := []struct {
@@ -192,6 +193,17 @@ func TestStaleDocuments(t *testing.T) {
 			},
 			defFile: "src/helpers.gleam", defNeedle: "double(", useFile: "src/fx.gleam", useNeedle: "double(", defLine: 1,
 		},
+		{
+			// bin "": whichever TypeScript server the table finds.
+			server: "typescript",
+			files: map[string]string{
+				"web/package.json":  "{\"name\": \"fx\", \"private\": true, \"type\": \"module\"}\n",
+				"web/tsconfig.json": "{\"compilerOptions\": {\"module\": \"nodenext\", \"strict\": true, \"noEmit\": true}}\n",
+				"web/helpers.ts":    "/** Twice the number. */\nexport function double(x: number): number {\n  return x * 2;\n}\n",
+				"web/fx.ts":         "import { double } from './helpers.js';\n\nexport const four = double(2);\n",
+			},
+			defFile: "web/helpers.ts", defNeedle: "double(", useFile: "web/fx.ts", useNeedle: "double(2", defLine: 1,
+		},
 	}
 	for _, c := range cases {
 		for _, openFirst := range []bool{true, false} {
@@ -200,13 +212,16 @@ func TestStaleDocuments(t *testing.T) {
 				name = c.server + "/opened"
 			}
 			t.Run(name, func(t *testing.T) {
-				if _, err := exec.LookPath(c.bin); err != nil {
+				if _, err := exec.LookPath(c.bin); c.bin != "" && err != nil {
 					t.Skip(c.bin + " not installed")
 				}
 				root := t.TempDir()
 				writeFiles(t, root, c.files)
 				m := NewManager(root, Options{Env: append(os.Environ(), c.env...)})
 				defer m.Close()
+				if m.ServerFor(c.useFile) == "" {
+					t.Skip("no " + c.server + " server installed")
+				}
 				def := func(req Request) []Location {
 					return eventually(t, "definition", func() ([]Location, error) {
 						l, _, err := m.Definition(bg, req)
@@ -228,6 +243,10 @@ func TestStaleDocuments(t *testing.T) {
 				if err := os.WriteFile(p, append([]byte(top), old...), 0o644); err != nil {
 					t.Fatal(err)
 				}
+				// As diffview's working-copy scan reports it. gopls and gleam
+				// lsp need it not (they re-read the disk when a document is
+				// opened); TypeScript 7 keeps what it read until told.
+				m.FilesChanged([]FileChange{{Path: c.defFile, Kind: Changed}})
 				got := def(at(t, root, c.useFile, c.useNeedle, 1))
 				if len(got) != 1 || got[0].Path != c.defFile || got[0].Line != c.defLine+3 {
 					t.Errorf("after the edit: %+v, want %s line %d", got, c.defFile, c.defLine+3)

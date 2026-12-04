@@ -102,24 +102,33 @@ func (m *Manager) ServerFor(file string) string {
 }
 
 // find returns the spec, languageId and resolved command line for a file;
-// argv is nil when there is no usable server. PATH lookups are remembered.
+// argv is nil when there is no usable server. PATH lookups (and Accept's
+// verdicts) are remembered.
 func (m *Manager) find(file string) (*Spec, string, []string) {
 	spec, langID := specFor(m.opts.Specs, file)
 	if spec == nil || !m.inProject(spec, file) {
 		return nil, "", nil
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	argv, ok := m.argv[spec.Name]
-	if !ok {
-		for _, cmd := range spec.Commands {
-			if bin, err := exec.LookPath(cmd[0]); err == nil {
-				argv = append([]string{bin}, cmd[1:]...)
+	m.mu.Unlock()
+	if ok {
+		return spec, langID, argv
+	}
+	// Outside the lock: Accept may run the binary. Two requests at once
+	// may both look; they come to the same answer.
+	for _, cmd := range spec.Commands {
+		if bin, err := exec.LookPath(cmd[0]); err == nil {
+			cand := append([]string{bin}, cmd[1:]...)
+			if spec.Accept == nil || spec.Accept(cand, m.opts.Env) {
+				argv = cand
 				break
 			}
 		}
-		m.argv[spec.Name] = argv
 	}
+	m.mu.Lock()
+	m.argv[spec.Name] = argv
+	m.mu.Unlock()
 	return spec, langID, argv
 }
 
@@ -226,13 +235,13 @@ func (m *Manager) get(spec *Spec, argv []string, start bool) (*server, error) {
 	}
 	s = &server{name: spec.Name, started: time.Now(), ready: make(chan struct{}), exited: make(chan struct{}), docs: map[string]*doc{}}
 	m.servers[spec.Name] = s
-	go m.start(s, argv)
+	go m.start(s, spec, argv)
 	return s, nil
 }
 
 // start launches the process and performs the LSP handshake. It runs on
 // its own goroutine and outlives the request that caused it.
-func (m *Manager) start(s *server, argv []string) {
+func (m *Manager) start(s *server, spec *Spec, argv []string) {
 	fail := func(err error) {
 		s.err = err
 		close(s.ready)
@@ -293,7 +302,7 @@ func (m *Manager) start(s *server, argv []string) {
 			PositionEncoding string `json:"positionEncoding"`
 		} `json:"capabilities"`
 	}
-	err = s.conn.Call(ctx, "initialize", map[string]any{
+	params := map[string]any{
 		"processId":  os.Getpid(),
 		"clientInfo": map[string]any{"name": "diffview"},
 		"rootUri":    rootURI,
@@ -309,9 +318,16 @@ func (m *Manager) start(s *server, argv []string) {
 				"definition":      map[string]any{"linkSupport": true},
 				"references":      map[string]any{},
 			},
-			"workspace": map[string]any{"workspaceFolders": true, "configuration": true},
+			"workspace": map[string]any{"workspaceFolders": true, "configuration": true,
+				// Changes are sent unasked (FilesChanged); registrations are
+				// acknowledged and otherwise ignored.
+				"didChangeWatchedFiles": map[string]any{"dynamicRegistration": true}},
 		},
-	}, &res)
+	}
+	if spec.InitOptions != nil {
+		params["initializationOptions"] = spec.InitOptions
+	}
+	err = s.conn.Call(ctx, "initialize", params, &res)
 	if err == nil && res.Capabilities.PositionEncoding != "" && res.Capabilities.PositionEncoding != "utf-16" {
 		err = fmt.Errorf("it insists on %s positions, which were not offered", res.Capabilities.PositionEncoding)
 	}
@@ -351,6 +367,72 @@ func (m *Manager) serverRequest(method string, params json.RawMessage) (any, *Er
 		return map[string]any{"applied": false, "failureReason": "diffview is read-only"}, nil
 	}
 	return nil, &Error{Code: codeMethodNotFound, Message: "not supported: " + method}
+}
+
+// FileChange is a file of the workspace that changed on disk.
+type FileChange struct {
+	// Path is relative to the workspace root, slash-separated.
+	Path string
+	Kind ChangeKind
+}
+
+// ChangeKind is LSP's FileChangeType.
+type ChangeKind int
+
+const (
+	Created ChangeKind = 1
+	Changed ChangeKind = 2
+	Deleted ChangeKind = 3
+)
+
+// FilesChanged tells the running servers about files that changed on disk
+// (workspace/didChangeWatchedFiles), each server the files of its
+// languages and its project markers. Servers that cache what they read
+// from disk — TypeScript 7's — would otherwise go on answering from the
+// old text. Nothing is started.
+func (m *Manager) FilesChanged(changes []FileChange) {
+	if len(changes) == 0 {
+		return
+	}
+	m.mu.Lock()
+	var running []*server
+	for _, s := range m.servers {
+		if !s.dead() {
+			running = append(running, s)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range running {
+		select {
+		case <-s.ready:
+		default:
+			continue // starting: it reads the disk as it is now
+		}
+		spec := m.spec(s.name)
+		if spec == nil {
+			continue
+		}
+		var events []map[string]any
+		for _, c := range changes {
+			if !spec.watches(c.Path) {
+				continue
+			}
+			events = append(events, map[string]any{"uri": fileURI(filepath.Join(m.root, filepath.FromSlash(c.Path))), "type": int(c.Kind)})
+		}
+		if len(events) > 0 {
+			s.conn.Notify("workspace/didChangeWatchedFiles", map[string]any{"changes": events})
+		}
+	}
+}
+
+// spec returns the spec of the given name.
+func (m *Manager) spec(name string) *Spec {
+	for i := range m.opts.Specs {
+		if m.opts.Specs[i].Name == name {
+			return &m.opts.Specs[i]
+		}
+	}
+	return nil
 }
 
 // Request is a position in a file of the workspace.

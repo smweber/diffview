@@ -441,6 +441,24 @@ func TestWaitPrintsTheReviewAndExits(t *testing.T) {
 	}
 }
 
+// Under --wait the session ends with "Finish review": the page cannot stop
+// diffview and leave the agent without a review.
+func TestWaitCannotBeQuit(t *testing.T) {
+	w := startWaiting(t)
+	var info struct {
+		Quit bool `json:"quit"`
+	}
+	if w.request(t, "GET", "/api/info", nil, &info); info.Quit {
+		t.Error("info offers quit under --wait")
+	}
+	if code := w.request(t, "POST", "/api/quit", struct{}{}, nil); code != http.StatusNotFound {
+		t.Errorf("quit under --wait = %d, want 404", code)
+	}
+	if code := w.request(t, "GET", "/api/review", nil, nil); code != http.StatusOK {
+		t.Errorf("the server is gone after a refused quit: %d", code)
+	}
+}
+
 func TestWaitWithNoCommentsSaysSo(t *testing.T) {
 	w := startWaiting(t)
 	if code := w.request(t, "POST", "/api/review/finish", nil, nil); code != 200 {
@@ -537,6 +555,35 @@ func TestWithoutWaitTheURLGoesToStdout(t *testing.T) {
 		res.Body.Close()
 		if res, err := http.Get(l + "api/review"); err != nil || res.StatusCode != 200 {
 			t.Errorf("the server stopped after finish without --wait: %v", err)
+		}
+		// The page says which repository this is, and may stop diffview.
+		res, err = http.Get(l + "api/info")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info struct {
+			Root string `json:"root"`
+			Quit bool   `json:"quit"`
+		}
+		json.NewDecoder(res.Body).Decode(&info)
+		res.Body.Close()
+		if real, _ := filepath.EvalSymlinks(dir); (info.Root != dir && info.Root != real) || !info.Quit {
+			t.Errorf("info = %+v, want root %s and quit", info, dir)
+		}
+		res, err = http.Post(l+"api/quit", "application/json", strings.NewReader("{}"))
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("quit: %v %v", res, err)
+		}
+		res.Body.Close()
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("after quit: %v, want exit 0", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("diffview did not exit after quit")
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("no URL on stdout within 30s")

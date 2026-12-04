@@ -122,6 +122,19 @@ button.danger { color: var(--st-del); }
   min-width: 0;
 }
 .brand { font-weight: 600; letter-spacing: .02em; }
+.repo {
+  flex: 0 1 auto;
+  min-width: 4em;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl; /* when cut short, keep the end: the repository's name */
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
 .selection {
   flex: 1 1 auto;
   min-width: 0;

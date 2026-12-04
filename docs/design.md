@@ -153,6 +153,16 @@ only thing in the server that writes to the repo**, and only on that explicit us
 
 `GET /api/events` — server-sent events, see below.
 
+`GET /api/info` — `{"root","path","name","quit"}`: the workspace root (absolute; `path` with the
+home directory as `~`; `name` its last element), shown in the top bar and first in the tab title so
+several diffviews can be told apart; `quit` says whether `POST /api/quit` is allowed.
+
+`POST /api/quit` (JSON body, like every route that changes something) — answers `{}`, then
+`Options.OnQuit` runs once; `main` closes the server and exits 0 ("stopped from the page"). The
+page's **Stop** button asks first, then shows the "diffview has stopped" overlay. 404 without
+`OnQuit`, and always under `--wait`: there **Finish review** ends the session, and a bare stop
+would leave the waiting agent with no review.
+
 `POST /api/nav/definition`, `/api/nav/references`, `/api/nav/hover` — see Symbol navigation.
 
 Review routes (shapes under Review, below): `GET /api/comments[?path=&change=]`, `POST
@@ -583,8 +593,10 @@ with `applied: false`, anything else with "method not found". Notifications are 
 
     gopls                        gopls serve                           go.mod, go.work          tested end to end
     gleam lsp                    gleam lsp                             gleam.toml               tested end to end
-    typescript-language-server   typescript-language-server --stdio    package.json, tsconfig.json, jsconfig.json,
-                                 (.ts .tsx .js .jsx .mjs .cjs .mts .cts)   deno.json[c]         untested
+    typescript                   tsc --lsp --stdio (TypeScript ≥ 7) | typescript-language-server --stdio
+                                 (TypeScript ≤ 6) | tsgo --lsp --stdio
+                                 (.ts .tsx .js .jsx .mjs .cjs .mts .cts)
+                                 package.json, tsconfig.json, jsconfig.json, deno.json[c]       tested end to end
     pyright                      pyright-langserver --stdio | basedpyright-langserver --stdio | pylsp
                                  pyproject.toml, setup.py, setup.cfg, requirements.txt, Pipfile,
                                  pyrightconfig.json                                             untested
@@ -592,12 +604,23 @@ with `applied: false`, anything else with "method not found". Notifications are 
     elixir-ls                    elixir-ls | expert --stdio | nextls --stdio   mix.exs          untested
     bash-language-server         bash-language-server start            (none)                   untested
 
-A spec is usable for a file when one of its binaries is on `PATH` (looked up once; nothing is
-installed) and one of its **project markers** (third column) is a regular file in the file's
+A spec is usable for a file when one of its binaries is on `PATH` and its `Accept` (if any) takes
+it (looked up once; nothing is installed) and one of its **project markers** (third column) is a regular file in the file's
 directory or a parent, up to the repository root (`Manager.inProject`, checked per request).
 Without a marker there is no server for the file — `ServerFor` is "", so the text search answers
 silently, as for a language with no server — and nothing is started: `gleam lsp` in a directory
 without `gleam.toml` would otherwise start, find nothing and write `build/`.
+
+**TypeScript.** TypeScript 7 (the native compiler) is its own server, `tsc --lsp --stdio`; a `tsc`
+older than 7 has no such mode, so `acceptTypeScript` runs `tsc --version` once and turns it down
+below 7. typescript-language-server drives `tsserver.js`, which TypeScript 7 no longer ships: it
+works only with TypeScript ≤ 6 found in the workspace root (or above) or installed beside it, and
+otherwise fails to start with "Could not find a valid TypeScript installation" (the e2e test skips
+that case). It gets `initializationOptions: {"tsserver": {"useSyntaxServer": "never"}}` (`Spec.
+InitOptions`): by default a syntax-only server answers while the project loads, and the first
+definition of an imported name was its import line. Both are tested end to end
+(`TestTypeScriptEndToEnd`, one subtest per command: a project in a subdirectory, `.js` importing
+`.ts`, the lib's `.d.ts` as an external location) and in `TestStaleDocuments`.
 
 - **Started on demand.** A server starts when the first non-passive request for a file of its
   language arrives — never at startup, on page load or on hover. `--no-lsp` gives the server no
@@ -613,13 +636,19 @@ without `gleam.toml` would otherwise start, find nothing and write `build/`.
   share one open. A document left open would be the server's copy from then on: after the file
   changed on disk, lookups from other files got line numbers of the old copy, which the identity
   check (below, step 3) cannot see — it compares the disk with the revision, not with what the
-  server holds. Closed, the file is the disk's again. Checked end to end for gopls and gleam lsp
+  server holds. Closed, the file is the disk's again. Checked end to end for gopls, gleam lsp and TypeScript
   (`TestStaleDocuments`: a file opened by one lookup, or only ever read by the server itself, gets
   three lines added on disk; the next lookup from another file must point at the new line;
   `TestNavGoplsAfterAnEditAndReload` does the same through the routes and `POST /api/refresh`).
-  Both servers re-read files from disk when a document is opened or closed; neither notices a
-  change to a file that stays closed while nothing is opened or closed (no file watching is
-  offered to them), which closing after every request rules out.
+  gopls, gleam lsp and tsserver re-read files from disk when a document is opened or closed.
+  TypeScript 7's server does not: a file it only ever read from disk keeps its old text until it
+  is told, so **changes on disk are sent** as `workspace/didChangeWatchedFiles`
+  (`Manager.FilesChanged`, each running server the files of its languages and its project
+  markers). They come from the working-copy scan (`watcher.fingerprint` keeps every tracked file's
+  size and mtime and hands the differences to `onFiles`), so they arrive within one scan interval
+  (2 s) while a page is listening, and not at all with the scan off or past `MaxScanFiles`.
+  The client capability `didChangeWatchedFiles.dynamicRegistration` is advertised; registrations
+  are acknowledged and otherwise ignored — every change in a tracked file is sent regardless.
 - **A broken connection kills the server.** The connection ends when the server exits — or when
   it writes something that is not the protocol (a stray line on stdout, a bad header, a message
   over 64 MB). Either way the process group is killed at once, then reaped (the reaper goroutine

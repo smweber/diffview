@@ -103,6 +103,9 @@ async function request(method, path, params = {}, body = undefined, as = 'json')
 }
 
 export const api = {
+  // {root, path, name, quit}: the repository, and whether quit() is allowed.
+  info: () => request('GET', '/api/info'),
+  quit: () => request('POST', '/api/quit', {}, {}),
   refresh: () => request('POST', '/api/refresh', {}, {}),
   log: (revset, limit, immutable) => request('GET', '/api/log', { revset, limit, immutable: immutable || undefined }),
   diff: (from, to) => request('GET', '/api/diff', { from, to }),

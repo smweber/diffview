@@ -327,3 +327,65 @@ func TestOnlyRefreshWritesToTheRepo(t *testing.T) {
 		t.Errorf("an idle reload added an operation (%d total new)", got-before)
 	}
 }
+
+// The scan hands what changed on disk to the language servers' manager:
+// each edit once, a deleted file as deleted.
+func TestScanReportsChangedFiles(t *testing.T) {
+	repo := openRepo(t)
+	s := build(repo, Options{PollInterval: 30 * time.Millisecond, ScanInterval: 60 * time.Millisecond})
+	got := make(chan []lsp.FileChange, 16)
+	s.watch.onFiles = func(c []lsp.FileChange) { got <- c }
+	srv := httptest.NewServer(s.handler())
+	t.Cleanup(srv.Close)
+	c := listen(t, srv.URL)
+	c.next("hello")
+
+	expect := func(want lsp.FileChange) {
+		t.Helper()
+		select {
+		case changes := <-got:
+			if len(changes) != 1 || changes[0] != want {
+				t.Fatalf("changes = %+v, want %+v", changes, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no change reported, want %+v", want)
+		}
+	}
+	jjtest.Write(t, filepath.Join(repo.Root, "a.txt"), "edited on disk by an agent\n")
+	expect(lsp.FileChange{Path: "a.txt", Kind: lsp.Changed})
+	if err := os.Remove(filepath.Join(repo.Root, "sp ace.txt")); err != nil {
+		t.Fatal(err)
+	}
+	expect(lsp.FileChange{Path: "sp ace.txt", Kind: lsp.Deleted})
+	select {
+	case c := <-got:
+		t.Fatalf("reported again: %+v", c)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestFileChanges(t *testing.T) {
+	root := t.TempDir()
+	jjtest.Write(t, filepath.Join(root, "untracked-now.txt"), "x")
+	before := map[string]fileStamp{
+		"same": {size: 1, mtime: 1}, "edited": {size: 1, mtime: 1}, "deleted": {size: 1, mtime: 1},
+		"back": {gone: true}, "untracked-now.txt": {size: 1, mtime: 1}, "removed": {size: 1, mtime: 1},
+	}
+	after := map[string]fileStamp{
+		"same": {size: 1, mtime: 1}, "edited": {size: 1, mtime: 2}, "deleted": {gone: true},
+		"back": {size: 3, mtime: 3}, "new": {size: 1, mtime: 1},
+	}
+	got := map[string]lsp.ChangeKind{}
+	for _, c := range fileChanges(root, before, after) {
+		got[c.Path] = c.Kind
+	}
+	want := map[string]lsp.ChangeKind{"edited": lsp.Changed, "deleted": lsp.Deleted, "back": lsp.Created, "new": lsp.Created, "removed": lsp.Deleted}
+	if len(got) != len(want) {
+		t.Errorf("changes = %v, want %v", got, want)
+	}
+	for p, k := range want {
+		if got[p] != k {
+			t.Errorf("%s: %v, want %v", p, got[p], k)
+		}
+	}
+}

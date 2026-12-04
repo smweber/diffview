@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/smweber/diffview/internal/jj"
+	"github.com/smweber/diffview/internal/lsp"
 )
 
 // keepAlive is how often an idle event stream gets a comment line, so
@@ -55,6 +56,9 @@ type watcher struct {
 	// onPoll, if set, runs on every poll: other things worth watching
 	// while a page is listening (the comments file).
 	onPoll func()
+	// onFiles, if set, is told which tracked files changed on disk
+	// between two scans (the language servers are told in turn).
+	onFiles func([]lsp.FileChange)
 
 	mu      sync.Mutex
 	subs    map[chan repoState]struct{}
@@ -65,6 +69,15 @@ type watcher struct {
 	fpMu   sync.Mutex
 	listOp string
 	files  []string
+	// What the last scan saw of each file, for onFiles; nil before the
+	// first scan.
+	stamps map[string]fileStamp
+}
+
+// fileStamp is a file's size and mtime; gone: it did not exist.
+type fileStamp struct {
+	size, mtime int64
+	gone        bool
 }
 
 func newWatcher(repo *jj.Repo, poll, scan time.Duration) *watcher {
@@ -101,20 +114,59 @@ func (w *watcher) fingerprint(ctx context.Context, opID string) string {
 	}
 	h := fnv.New64a()
 	var buf []byte
+	stamps := make(map[string]fileStamp, len(w.files))
 	for _, p := range w.files {
 		buf = append(buf[:0], p...)
 		buf = append(buf, 0)
+		var st fileStamp
 		if info, err := os.Lstat(filepath.Join(w.repo.Root, filepath.FromSlash(p))); err != nil {
+			st.gone = true
 			buf = append(buf, '-') // deleted on disk
 		} else {
-			buf = strconv.AppendInt(buf, info.Size(), 10)
+			st.size, st.mtime = info.Size(), info.ModTime().UnixNano()
+			buf = strconv.AppendInt(buf, st.size, 10)
 			buf = append(buf, ' ')
-			buf = strconv.AppendInt(buf, info.ModTime().UnixNano(), 10)
+			buf = strconv.AppendInt(buf, st.mtime, 10)
 		}
+		stamps[p] = st
 		buf = append(buf, '\n')
 		h.Write(buf)
 	}
+	if w.onFiles != nil && w.stamps != nil {
+		if changes := fileChanges(w.repo.Root, w.stamps, stamps); len(changes) > 0 {
+			w.onFiles(changes)
+		}
+	}
+	w.stamps = stamps
 	return strconv.FormatUint(h.Sum64(), 36)
+}
+
+// fileChanges compares two scans. A file that left the tracked list (a jj
+// command removed or untracked it) is reported as deleted if it is gone
+// from the disk.
+func fileChanges(root string, before, after map[string]fileStamp) []lsp.FileChange {
+	var out []lsp.FileChange
+	for p, now := range after {
+		was, known := before[p]
+		switch {
+		case now.gone && known && !was.gone:
+			out = append(out, lsp.FileChange{Path: p, Kind: lsp.Deleted})
+		case now.gone:
+		case !known || was.gone:
+			out = append(out, lsp.FileChange{Path: p, Kind: lsp.Created})
+		case now != was:
+			out = append(out, lsp.FileChange{Path: p, Kind: lsp.Changed})
+		}
+	}
+	for p, was := range before {
+		if _, still := after[p]; still || was.gone {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+			out = append(out, lsp.FileChange{Path: p, Kind: lsp.Deleted})
+		}
+	}
+	return out
 }
 
 // subscribe registers a listener that already knows the repo is at

@@ -349,3 +349,63 @@ func TestCRLFFlags(t *testing.T) {
 		t.Errorf("lines = %q", file.Lines)
 	}
 }
+
+func TestTildePath(t *testing.T) {
+	for _, c := range [][3]string{
+		{"/home/u/src/x", "/home/u", "~/src/x"},
+		{"/home/u", "/home/u", "~"},
+		{"/home/user2/x", "/home/u", "/home/user2/x"},
+		{"/srv/x", "/home/u", "/srv/x"},
+		{"/srv/x", "", "/srv/x"},
+		{"/srv/x", "/", "/srv/x"},
+	} {
+		if got := tildePath(c[0], c[1]); got != c[2] {
+			t.Errorf("tildePath(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+}
+
+func TestQuit(t *testing.T) {
+	repo := openRepo(t)
+	quits := 0
+	h := New(repo, Options{OnQuit: func() { quits++ }})
+	var info infoResponse
+	get(t, h, "/api/info", http.StatusOK, &info)
+	if info.Root != repo.Root || info.Name != filepath.Base(repo.Root) || !info.Quit {
+		t.Errorf("info = %+v", info)
+	}
+	// Not without JSON: a form on another site cannot stop diffview.
+	req := httptest.NewRequest("POST", "/api/quit", strings.NewReader("x=1"))
+	req.Host = "127.0.0.1:4000"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType || quits != 0 {
+		t.Errorf("form post = %d, %d quits", rec.Code, quits)
+	}
+	if rec := do(t, h, "GET", "/api/quit"); rec.Code == http.StatusOK || quits != 0 {
+		t.Errorf("GET /api/quit = %d, %d quits", rec.Code, quits)
+	}
+	req = httptest.NewRequest("POST", "/api/quit", strings.NewReader("{}"))
+	req.Host = "127.0.0.1:4000"
+	req.Header.Set("Content-Type", "application/json")
+	for range 2 {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req.Clone(req.Context()))
+	}
+	if rec.Code != http.StatusOK || quits != 1 {
+		t.Errorf("quit = %d, %d quits (want once)", rec.Code, quits)
+	}
+
+	// Without OnQuit (or with --wait) there is no stopping from the page.
+	for _, opts := range []Options{{}, {Wait: true, OnQuit: func() { quits++ }}} {
+		h := New(repo, opts)
+		get(t, h, "/api/info", http.StatusOK, &info)
+		if rec := do(t, h, "POST", "/api/quit"); info.Quit || rec.Code != http.StatusNotFound {
+			t.Errorf("%+v: info.quit %v, POST = %d", opts, info.Quit, rec.Code)
+		}
+	}
+	if quits != 1 {
+		t.Errorf("%d quits", quits)
+	}
+}
