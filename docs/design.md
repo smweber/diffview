@@ -29,6 +29,8 @@ Frontend (modules, DOM contract, keyboard) · Build, test, run · Known gaps.
                          writes, archive); export.go: the review as markdown. No jj in here.
     internal/jjtest/     NewRepo(t): small temp jj repo shared by the jj and server tests
     web/                 embedded frontend (embed.go); js/ = ES modules, test/ = node tests
+    skill/               SKILL.md: the agent skill (embedded; `diffview --install-skill` writes
+                         it to ~/.claude/skills/diffview/ or --skill-dir; also in release archives)
     testdata/mkrepo.sh   deterministic fixture repo (its header comment lists the changes)
     testdata/mklsprepo.sh  small fixture with a Go module and a dependency-free Gleam package,
                          for symbol navigation with gopls / gleam lsp

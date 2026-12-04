@@ -22,6 +22,7 @@ import (
 
 	"github.com/smweber/diffview/internal/comments"
 	"github.com/smweber/diffview/internal/jjtest"
+	"github.com/smweber/diffview/skill"
 )
 
 func TestParseArgsMixesFlagsAndRevsets(t *testing.T) {
@@ -113,6 +114,7 @@ func TestHelpFitsOneScreen(t *testing.T) {
 		"jj (Jujutsu)", "jj workspace", "revsets, not git refs", "usage: diffview [flags] [revset...]",
 		"\n  diffview  ", "diffview @-", "'trunk()..@'", "contiguous", "diffview --wait @",
 		"--wait ", "--port N", "--no-open", "--scan-interval D", "--no-lsp", "language server",
+		"--install-skill", "--skill-dir D",
 		"For coding agents", "Finish review", "markdown on stdout", "exits 0", "stderr", "timeout", "background",
 		"open/xdg-open", "prints the URL", ".jj/diffview/",
 	} {
@@ -181,6 +183,42 @@ func TestVersion(t *testing.T) {
 	defer func() { version = old }()
 	version = "v1.2.3"
 	check("v1.2.3\n")
+}
+
+func TestInstallSkill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "skills")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--install-skill", "--skill-dir", dir}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	path := filepath.Join(dir, "diffview", "SKILL.md")
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, skill.Content) {
+		t.Errorf("SKILL.md not installed: %v", err)
+	}
+	if want := "installed the diffview skill: " + path + "\n"; stdout.String() != want {
+		t.Errorf("stdout %q, want %q", stdout.String(), want)
+	}
+	stdout.Reset()
+	run([]string{"--install-skill", "--skill-dir", dir}, &stdout, &stderr)
+	if !strings.HasPrefix(stdout.String(), "the diffview skill is up to date") {
+		t.Errorf("second run: %q", stdout.String())
+	}
+	// The default is ~/.claude/skills.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	stdout.Reset()
+	if code := run([]string{"--install-skill"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("default dir: exit %d, %s", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "diffview", "SKILL.md")); err != nil {
+		t.Errorf("default dir: %v", err)
+	}
+	for _, args := range [][]string{{"--skill-dir", dir}, {"--install-skill", "@-"}} {
+		stderr.Reset()
+		if code := run(args, &stdout, &stderr); code != exitUsage || !strings.Contains(stderr.String(), "see diffview --help") {
+			t.Errorf("%v: exit %d, stderr %q", args, code, stderr.String())
+		}
+	}
 }
 
 func TestUsageErrors(t *testing.T) {

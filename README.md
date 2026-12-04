@@ -45,6 +45,17 @@ if set, else `open` or `xdg-open`. Without `--port`, each repo gets its own port
 every run, so the preferences and "viewed" marks the browser keeps per origin survive restarts; if
 that port is in use a free one is taken and diffview says so.
 
+### Agent skill
+
+diffview carries a skill (`skill/SKILL.md`, in the Agent Skills format) that teaches a coding agent
+when and how to hand its changes over with `--wait` and what to do with the review:
+
+    diffview --install-skill                  # into ~/.claude/skills/diffview/ (Claude Code)
+    diffview --install-skill --skill-dir D    # into D/diffview/, for another agent or a project's .claude/skills
+
+The skill is embedded in the binary, so this installs the version that matches it; run it again
+after upgrading. Release archives also contain `SKILL.md` on its own.
+
 ### In the page
 
 - **Changes** (sidebar, top): the `jj log` list. Click a change to view it, shift-click another to

@@ -22,6 +22,7 @@ import (
 	"github.com/smweber/diffview/internal/jj"
 	"github.com/smweber/diffview/internal/lsp"
 	"github.com/smweber/diffview/internal/server"
+	"github.com/smweber/diffview/skill"
 )
 
 // help is everything `diffview --help` prints. It is written for someone —
@@ -46,9 +47,9 @@ flags:
 For coding agents:
   --wait blocks until the human clicks "Finish review", then prints their
   review as markdown on stdout and exits 0; the URL and all logs go to stderr.
-  Run it in the foreground with no (or a very long) timeout, then act on it.
-  Without --wait the server runs until interrupted: to only show a diff,
-  start it in the background and tell the human the URL it prints.
+  Run it with no (or a very long) timeout, or in the background; act on it.
+  To only show a diff: no --wait, in the background; give the human the URL.
+  --install-skill [--skill-dir D]: install the agent skill (~/.claude/skills)
 
 Opens a browser ($BROWSER, or open/xdg-open) and always prints the URL. Never
 rewrites history or edits files; review comments are kept under .jj/diffview/.
@@ -105,6 +106,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	scan := fs.Duration("scan-interval", server.DefaultScanInterval, "")
 	noLSP := fs.Bool("no-lsp", false, "")
 	showVersion := fs.Bool("version", false, "")
+	installSkill := fs.Bool("install-skill", false, "")
+	skillDir := fs.String("skill-dir", "", "")
 	revsets, err := parseArgs(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, help)
@@ -118,6 +121,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *showVersion {
 		fmt.Fprintln(stdout, "diffview", buildVersion())
 		return exitOK
+	}
+	if *skillDir != "" && !*installSkill {
+		fmt.Fprintln(stderr, "diffview: --skill-dir goes with --install-skill\nsee diffview --help")
+		return exitUsage
+	}
+	if *installSkill {
+		return runInstallSkill(*skillDir, len(revsets) > 0, stdout, stderr)
 	}
 	if len(revsets) == 0 {
 		revsets = []string{"@"}
@@ -236,6 +246,37 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case err := <-failed:
 		return fail(err)
 	}
+}
+
+// runInstallSkill is --install-skill: the embedded SKILL.md goes to
+// <dir>/diffview/, dir being ~/.claude/skills unless --skill-dir says
+// otherwise. No repository is needed.
+func runInstallSkill(dir string, withRevsets bool, stdout, stderr io.Writer) int {
+	if withRevsets {
+		fmt.Fprintln(stderr, "diffview: --install-skill takes no revsets\nsee diffview --help")
+		return exitUsage
+	}
+	if dir == "" {
+		var err error
+		if dir, err = skill.DefaultDir(); err != nil {
+			fmt.Fprintln(stderr, "diffview: no home directory for the skill; give --skill-dir:", err)
+			return exitError
+		}
+	}
+	path, res, err := skill.Install(dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "diffview: installing the skill:", err)
+		return exitError
+	}
+	switch res {
+	case skill.Created:
+		fmt.Fprintln(stdout, "installed the diffview skill:", path)
+	case skill.Updated:
+		fmt.Fprintln(stdout, "updated the diffview skill:", path)
+	default:
+		fmt.Fprintln(stdout, "the diffview skill is up to date:", path)
+	}
+	return exitOK
 }
 
 // defaultPort gives each repo its own port, the same on every run. The
